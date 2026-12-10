@@ -1,5 +1,12 @@
 import { randomBytes } from 'crypto'
-import { BufferReadResult, ExecCommandResult, SpaceError } from '../types'
+import {
+    BufferReadResult,
+    ExecCommandResult,
+    ExecMode,
+    ExecTimeoutAction,
+    RunningCommandInfo,
+    SpaceError,
+} from '../types'
 
 // Strips ANSI CSI, OSC (BEL or ST terminated), DCS, and single-byte escape sequences.
 const ANSI_OSC_RE = /\u001B\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)/g
@@ -15,6 +22,7 @@ export function stripAnsi (input: string): string {
 
 export interface TerminalIoChannel {
     tabId: string
+    paneIndex?: number
     sendInput (data: string): void
     subscribeOutput (onData: (chunk: string) => void, onComplete?: () => void): () => void
 }
@@ -25,7 +33,8 @@ export interface ExecCommandOptions {
     idleMs?: number
     maxChars?: number
     rawOutput?: boolean
-    mode?: 'sentinel' | 'raw'
+    mode?: ExecMode
+    onTimeout?: ExecTimeoutAction
 }
 
 export interface WaitForOutputOptions {
@@ -36,42 +45,116 @@ export interface WaitForOutputOptions {
     rawOutput?: boolean
 }
 
+interface ActiveExecEntry {
+    key: string
+    tabId: string
+    paneIndex: number
+    command: string
+    mode: ExecMode
+    startedAt: number
+}
+
 const DEFAULT_EXEC_TIMEOUT_MS = 30_000
 const DEFAULT_RAW_IDLE_MS = 1_200
 const DEFAULT_MAX_CHARS = 32_000
 const MIN_BUFFER_CAP = 256 * 1024
 
 export class CommandRunner {
-    private activeExecByTab = new Set<string>()
-    private abortCallbacksByTab = new Map<string, Set<(reason: string) => void>>()
+    private activeExecByKey = new Map<string, ActiveExecEntry>()
+    private abortCallbacksByKey = new Map<string, Set<(reason: string) => void>>()
 
-    isRunning (tabId: string): boolean {
-        return this.activeExecByTab.has(tabId)
+    isRunning (tabId: string, paneIndex?: number): boolean {
+        if (paneIndex !== undefined) {
+            return this.activeExecByKey.has(makeExecKey(tabId, paneIndex))
+        }
+        const prefix = `${tabId}:`
+        for (const key of this.activeExecByKey.keys()) {
+            if (key.startsWith(prefix)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    getActiveCommand (tabId: string, paneIndex?: number): RunningCommandInfo | null {
+        const now = Date.now()
+        if (paneIndex !== undefined) {
+            const entry = this.activeExecByKey.get(makeExecKey(tabId, paneIndex))
+            return entry ? toRunningCommandInfo(entry, now) : null
+        }
+        const prefix = `${tabId}:`
+        for (const entry of this.activeExecByKey.values()) {
+            if (entry.key.startsWith(prefix)) {
+                return toRunningCommandInfo(entry, now)
+            }
+        }
+        return null
+    }
+
+    listActiveCommands (tabIdFilter?: ReadonlySet<string>): RunningCommandInfo[] {
+        const now = Date.now()
+        const list: RunningCommandInfo[] = []
+        for (const entry of this.activeExecByKey.values()) {
+            if (tabIdFilter && !tabIdFilter.has(entry.tabId)) {
+                continue
+            }
+            list.push(toRunningCommandInfo(entry, now))
+        }
+        return list
     }
 
     cancelTab (tabId: string, reason = 'Terminal tab closed'): void {
-        const callbacks = this.abortCallbacksByTab.get(tabId)
+        const prefix = `${tabId}:`
+        for (const key of Array.from(this.abortCallbacksByKey.keys())) {
+            if (key.startsWith(prefix)) {
+                this.cancelKey(key, reason)
+            }
+        }
+    }
+
+    cancelPane (tabId: string, paneIndex: number, reason = 'Terminal session reconnected'): void {
+        this.cancelKey(makeExecKey(tabId, normalizePaneIndex(paneIndex)), reason)
+    }
+
+    abortCommand (
+        tabId: string,
+        sendSigint: () => boolean,
+        paneIndex = 0,
+    ): { aborted: boolean, wasRunning: boolean, signalSent: boolean } {
+        const key = makeExecKey(tabId, paneIndex)
+        const wasRunning = this.activeExecByKey.has(key)
+        const signalSent = sendSigint()
+        this.cancelKey(key, 'Aborted by command_abort')
+        return {
+            aborted: signalSent || wasRunning,
+            wasRunning,
+            signalSent,
+        }
+    }
+
+    private cancelKey (key: string, reason: string): void {
+        const callbacks = this.abortCallbacksByKey.get(key)
         if (!callbacks) {
             return
         }
-        this.abortCallbacksByTab.delete(tabId)
+        this.abortCallbacksByKey.delete(key)
         for (const cb of callbacks) {
             cb(reason)
         }
     }
 
-    private registerAbort (tabId: string, cb: (reason: string) => void): () => void {
-        let set = this.abortCallbacksByTab.get(tabId)
+    private registerAbort (key: string, cb: (reason: string) => void): () => void {
+        let set = this.abortCallbacksByKey.get(key)
         if (!set) {
             set = new Set()
-            this.abortCallbacksByTab.set(tabId, set)
+            this.abortCallbacksByKey.set(key, set)
         }
         set.add(cb)
         return () => {
-            const current = this.abortCallbacksByTab.get(tabId)
+            const current = this.abortCallbacksByKey.get(key)
             current?.delete(cb)
             if (current && current.size === 0) {
-                this.abortCallbacksByTab.delete(tabId)
+                this.abortCallbacksByKey.delete(key)
             }
         }
     }
@@ -81,29 +164,49 @@ export class CommandRunner {
         if (!command.trim()) {
             throw new SpaceError('INVALID_PARAMS', 'Command must not be empty')
         }
-        if (this.activeExecByTab.has(channel.tabId)) {
+        const paneIndex = normalizePaneIndex(channel.paneIndex)
+        const key = makeExecKey(channel.tabId, paneIndex)
+        if (this.activeExecByKey.has(key)) {
             throw new SpaceError(
                 'EXEC_BUSY',
-                `Tab '${channel.tabId}' already has an active exec_command running. Wait or send Ctrl+C via send_input.`,
-                { tabId: channel.tabId },
+                `Tab '${channel.tabId}' pane ${paneIndex} already has an active exec_command running. Wait or call command_abort.`,
+                { tabId: channel.tabId, paneIndex },
             )
         }
 
-        const mode = options.mode ?? 'sentinel'
+        const mode: ExecMode = options.mode ?? 'sentinel'
+        const onTimeout: ExecTimeoutAction = options.onTimeout ?? 'keep'
         const timeoutMs = clamp(options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS, 500, 600_000)
         const maxChars = clamp(options.maxChars ?? DEFAULT_MAX_CHARS, 512, 200_000)
         const rawOutput = Boolean(options.rawOutput)
-
-        this.activeExecByTab.add(channel.tabId)
         const startedAt = Date.now()
+
+        this.activeExecByKey.set(key, {
+            key,
+            tabId: channel.tabId,
+            paneIndex,
+            command,
+            mode,
+            startedAt,
+        })
 
         try {
             if (mode === 'raw') {
-                return await this.runRawMode(channel, command, timeoutMs, options.idleMs ?? DEFAULT_RAW_IDLE_MS, maxChars, rawOutput, startedAt)
+                return await this.runRawMode(
+                    channel,
+                    key,
+                    command,
+                    timeoutMs,
+                    options.idleMs ?? DEFAULT_RAW_IDLE_MS,
+                    maxChars,
+                    rawOutput,
+                    onTimeout,
+                    startedAt,
+                )
             }
-            return await this.runSentinelMode(channel, command, timeoutMs, maxChars, rawOutput, startedAt)
+            return await this.runSentinelMode(channel, key, command, mode, timeoutMs, maxChars, rawOutput, onTimeout, startedAt)
         } finally {
-            this.activeExecByTab.delete(channel.tabId)
+            this.activeExecByKey.delete(key)
         }
     }
 
@@ -114,6 +217,7 @@ export class CommandRunner {
         truncated: boolean
         durationMs: number
     }> {
+        const key = makeExecKey(channel.tabId, normalizePaneIndex(channel.paneIndex))
         const timeoutMs = clamp(options.timeoutMs ?? 10_000, 200, 300_000)
         const idleMs = clamp(options.idleMs ?? 800, 100, 30_000)
         const maxChars = clamp(options.maxChars ?? DEFAULT_MAX_CHARS, 512, 200_000)
@@ -154,7 +258,7 @@ export class CommandRunner {
             }
 
             const hardTimer = setTimeout(() => finish(false, true), timeoutMs)
-            const unregisterAbort = this.registerAbort(channel.tabId, () => finish(false, false))
+            const unregisterAbort = this.registerAbort(key, () => finish(false, false))
             const unsubscribe = channel.subscribeOutput((chunk) => {
                 collected = appendBounded(collected, chunk, cap)
                 plainCollected = appendBounded(plainCollected, stripAnsi(chunk), cap)
@@ -171,19 +275,20 @@ export class CommandRunner {
 
     private runSentinelMode (
         channel: TerminalIoChannel,
+        key: string,
         command: string,
+        mode: Exclude<ExecMode, 'raw'>,
         timeoutMs: number,
         maxChars: number,
         rawOutput: boolean,
+        onTimeout: ExecTimeoutAction,
         startedAt: number,
     ): Promise<ExecCommandResult> {
         const token = randomBytes(4).toString('hex')
         const beginTag = `__TS_B_${token}__`
         const endPrefix = `__TS_E_${token}:`
-        // Leading space avoids polluting bash/zsh history when HISTCONTROL=ignorespace is set.
-        // Wrapping inside { \n<command>\n } handles trailing `# comments` and `&` safely in POSIX shells.
-        const wrapped = ` printf '\\n%s\\n' '${beginTag}'; {\n${command}\n}; __ts_ec=$?; printf '\\n%s%d__\\n' '${endPrefix}' "$__ts_ec"\r`
-        const endRegex = new RegExp(`__TS_E_${token}:(\\d+)__`)
+        const wrapped = wrapSentinelCommand(mode, command, beginTag, endPrefix)
+        const endRegex = new RegExp(`__TS_E_${token}:(-?\\d+)__`)
         const cap = Math.max(maxChars * 4, MIN_BUFFER_CAP)
 
         let rawBuffer = ''
@@ -191,7 +296,12 @@ export class CommandRunner {
 
         return new Promise<ExecCommandResult>((resolve) => {
             let settled = false
-            const finish = (output: string, exitCode: number | null, timedOut: boolean): void => {
+            const finish = (
+                output: string,
+                exitCode: number | null,
+                timedOut: boolean,
+                abortedOnTimeout: boolean,
+            ): void => {
                 if (settled) {
                     return
                 }
@@ -200,15 +310,32 @@ export class CommandRunner {
                 unregisterAbort()
                 unsubscribe()
                 const { text, truncated } = truncateTail(output, maxChars)
-                resolve({ output: text, exitCode, timedOut, truncated, durationMs: Date.now() - startedAt, mode: 'sentinel' })
+                resolve({
+                    output: text,
+                    exitCode,
+                    timedOut,
+                    abortedOnTimeout,
+                    truncated,
+                    durationMs: Date.now() - startedAt,
+                    mode,
+                })
             }
             const finishPartial = (timedOut: boolean): void => {
+                let aborted = false
+                if (timedOut && onTimeout === 'abort') {
+                    try {
+                        channel.sendInput('\x03')
+                        aborted = true
+                    } catch {
+                        aborted = false
+                    }
+                }
                 const source = rawOutput ? rawBuffer : plainBuffer
-                finish(extractPartialSentinelOutput(source, beginTag, rawOutput), null, timedOut)
+                finish(extractPartialSentinelOutput(source, beginTag, rawOutput), null, timedOut, aborted)
             }
 
             const timer = setTimeout(() => finishPartial(true), timeoutMs)
-            const unregisterAbort = this.registerAbort(channel.tabId, () => finishPartial(false))
+            const unregisterAbort = this.registerAbort(key, () => finishPartial(false))
             const unsubscribe = channel.subscribeOutput((chunk) => {
                 if (rawOutput) {
                     rawBuffer = appendBounded(rawBuffer, chunk, cap)
@@ -216,7 +343,7 @@ export class CommandRunner {
                 plainBuffer = appendBounded(plainBuffer, stripAnsi(chunk), cap)
                 const matched = matchSentinelOutput(plainBuffer, rawBuffer, beginTag, endRegex, rawOutput)
                 if (matched) {
-                    finish(matched.body, matched.exitCode, false)
+                    finish(matched.body, matched.exitCode, false, false)
                 }
             }, () => finishPartial(false))
 
@@ -226,11 +353,13 @@ export class CommandRunner {
 
     private runRawMode (
         channel: TerminalIoChannel,
+        key: string,
         command: string,
         timeoutMs: number,
         idleMs: number,
         maxChars: number,
         rawOutput: boolean,
+        onTimeout: ExecTimeoutAction,
         startedAt: number,
     ): Promise<ExecCommandResult> {
         const cap = Math.max(maxChars * 4, MIN_BUFFER_CAP)
@@ -252,12 +381,22 @@ export class CommandRunner {
                 }
                 unregisterAbort()
                 unsubscribe()
+                let aborted = false
+                if (timedOut && onTimeout === 'abort') {
+                    try {
+                        channel.sendInput('\x03')
+                        aborted = true
+                    } catch {
+                        aborted = false
+                    }
+                }
                 const formatted = rawOutput ? buffer : stripAnsi(buffer)
                 const { text, truncated } = truncateTail(formatted, maxChars)
                 resolve({
                     output: text,
                     exitCode: null,
                     timedOut,
+                    abortedOnTimeout: aborted,
                     truncated,
                     durationMs: Date.now() - startedAt,
                     mode: 'raw',
@@ -265,7 +404,7 @@ export class CommandRunner {
             }
 
             const hardTimer = setTimeout(() => finish(true), timeoutMs)
-            const unregisterAbort = this.registerAbort(channel.tabId, () => finish(false))
+            const unregisterAbort = this.registerAbort(key, () => finish(false))
             const unsubscribe = channel.subscribeOutput((chunk) => {
                 buffer = appendBounded(buffer, chunk, cap)
                 if (idleTimer) {
@@ -278,6 +417,29 @@ export class CommandRunner {
             idleTimer = setTimeout(() => finish(false), Math.max(safeIdle, 1_500))
         })
     }
+}
+
+export function wrapSentinelCommand (
+    mode: Exclude<ExecMode, 'raw'>,
+    command: string,
+    beginTag: string,
+    endPrefix: string,
+): string {
+    if (mode === 'powershell') {
+        const body = /[#\r\n]/.test(command)
+            ? `Invoke-Expression ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(command, 'utf8').toString('base64')}')))`
+            : command
+        // Reset LASTEXITCODE before execution so stale native exit codes do not bleed into cmdlets.
+        // String concatenation avoids echoing the completed end sentinel regex on the command line.
+        return `$global:LASTEXITCODE = $null; Write-Output ''; Write-Output '${beginTag}'; ${body}; $__ts_ec = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } elseif ($?) { 0 } else { 1 }; Write-Output ''; Write-Output ('${endPrefix}' + $__ts_ec + '__')\r`
+    }
+    if (mode === 'cmd') {
+        // No space before `&` avoids trailing spaces on beginTag; `^%ERRORLEVEL^%` defers expansion in interactive cmd.exe.
+        return `echo.&echo ${beginTag}&(${command})&call echo ${endPrefix}^%ERRORLEVEL^%__\r`
+    }
+    // Leading space avoids polluting bash/zsh history when HISTCONTROL=ignorespace is set.
+    // Wrapping inside { \n<command>\n } handles trailing `# comments` and `&` safely in POSIX shells.
+    return ` printf '\\n%s\\n' '${beginTag}'; {\n${command}\n}; __ts_ec=$?; printf '\\n%s%d__\\n' '${endPrefix}' "$__ts_ec"\r`
 }
 
 export function paginateLines (
@@ -308,27 +470,52 @@ export function paginateLines (
     }
 }
 
-function findStandaloneMarker (plain: string, marker: string): number {
-    // Matches the marker printed on its own line (ignoring echoed shell command lines).
-    const re = new RegExp(`(?:^|\\n)${marker}(?:\\n|$)`)
+function makeExecKey (tabId: string, paneIndex: number): string {
+    return `${tabId}:${paneIndex}`
+}
+
+function normalizePaneIndex (paneIndex?: number): number {
+    if (typeof paneIndex !== 'number' || !Number.isInteger(paneIndex) || paneIndex < 0) {
+        return 0
+    }
+    return paneIndex
+}
+
+function toRunningCommandInfo (entry: ActiveExecEntry, now: number): RunningCommandInfo {
+    return {
+        key: entry.key,
+        tabId: entry.tabId,
+        paneIndex: entry.paneIndex,
+        command: entry.command,
+        mode: entry.mode,
+        startedAt: entry.startedAt,
+        elapsedMs: Math.max(0, now - entry.startedAt),
+    }
+}
+
+function findStandaloneMarkerMatch (plain: string, marker: string): { start: number, end: number } | null {
+    // Matches the marker printed on its own line (ignoring echoed shell command lines and trailing horizontal spaces).
+    const re = new RegExp(`(?:^|\\n)${marker}[ \\t]*(?=\\n|$)`)
     const m = re.exec(plain)
     if (!m) {
-        return -1
+        return null
     }
-    return m.index + (m[0].startsWith('\n') ? 1 : 0)
+    const lead = m[0].startsWith('\n') ? 1 : 0
+    return { start: m.index + lead, end: m.index + m[0].length }
 }
 
 function extractPartialSentinelOutput (buffer: string, beginTag: string, rawOutput: boolean): string {
     const text = rawOutput ? buffer : stripAnsi(buffer)
-    const idx = findStandaloneMarker(text, beginTag)
-    if (idx === -1) {
+    const hit = findStandaloneMarkerMatch(text, beginTag)
+    if (!hit) {
         return text.trim()
     }
-    return text.slice(idx + beginTag.length).replace(/^\n/, '')
+    return text.slice(hit.end).replace(/^\n/, '')
 }
 
 function extractRawSlice (rawBuffer: string, beginTag: string, endToken: string): string {
-    const startRe = new RegExp(`(?:^|\\r?\\n)${beginTag}(?:\\r?\\n|$)`)
+    const ansiPrefix = '(?:[\\u001B\\u009B][[()#;?]*(?:\\d{1,4}(?:;\\d{0,4})*)?[\\dA-PR-TZcf-nq-uy=><~]|\\u001B\\][^\\u0007\\u001B\\u009C]*(?:\\u0007|\\u001B\\\\|\\u009C))*'
+    const startRe = new RegExp(`(?:^|\\r?\\n)${ansiPrefix}${beginTag}[ \\t]*(?:\\r?\\n|$)`)
     const startMatch = startRe.exec(rawBuffer)
     const end = rawBuffer.lastIndexOf(endToken)
     if (!startMatch || end === -1) {
@@ -377,11 +564,11 @@ function matchSentinelOutput (
     endRegex: RegExp,
     rawOutput: boolean,
 ): { body: string, exitCode: number | null } | null {
-    const beginIdx = findStandaloneMarker(plainBuffer, beginTag)
-    if (beginIdx === -1) {
+    const hit = findStandaloneMarkerMatch(plainBuffer, beginTag)
+    if (!hit) {
         return null
     }
-    const afterBegin = plainBuffer.slice(beginIdx + beginTag.length)
+    const afterBegin = plainBuffer.slice(hit.end)
     const endMatch = endRegex.exec(afterBegin)
     if (!endMatch) {
         return null

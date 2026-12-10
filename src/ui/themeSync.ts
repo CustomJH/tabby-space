@@ -60,6 +60,14 @@ const FALLBACK_RUN: RgbColor = { r: 117, g: 205, b: 242 }
 const FALLBACK_WAIT: RgbColor = { r: 244, g: 186, b: 89 }
 const FALLBACK_OK: RgbColor = { r: 118, g: 201, b: 161 }
 const FALLBACK_ERR: RgbColor = { r: 255, g: 130, b: 123 }
+const FALLBACK_AURORA_1_DARK: RgbColor = { r: 56, g: 189, b: 248 }
+const FALLBACK_AURORA_2_DARK: RgbColor = { r: 52, g: 211, b: 153 }
+const FALLBACK_AURORA_3_DARK: RgbColor = { r: 129, g: 140, b: 248 }
+const FALLBACK_AURORA_1_LIGHT: RgbColor = { r: 2, g: 132, b: 199 }
+const FALLBACK_AURORA_2_LIGHT: RgbColor = { r: 5, g: 150, b: 105 }
+const FALLBACK_AURORA_3_LIGHT: RgbColor = { r: 79, g: 70, b: 229 }
+const FALLBACK_AURORA_WAIT_2_DARK: RgbColor = { r: 251, g: 146, b: 60 }
+const FALLBACK_AURORA_WAIT_2_LIGHT: RgbColor = { r: 217, g: 119, b: 6 }
 
 function clampByte (value: number): number {
     return Math.max(0, Math.min(255, Math.round(value)))
@@ -230,6 +238,10 @@ interface DerivedPaletteCore {
     stateWait: RgbColor
     stateOk: RgbColor
     stateErr: RgbColor
+    aurora1: RgbColor
+    aurora2: RgbColor
+    aurora3: RgbColor
+    auroraWait2: RgbColor
     termBg: RgbColor
     termFgSafe: RgbColor
 }
@@ -249,6 +261,10 @@ function derivePaletteCore (
     const runRaw = accentOverride ?? pickAnsiColor(colors, 4, FALLBACK_RUN)
     const stateRun = ensureContrast(runRaw, surface, 4.5)
     const focusTarget = isDark ? mixRgb(stateRun, WHITE, 0.2) : mixRgb(stateRun, BLACK, 0.12)
+    const stateOk = ensureContrast(pickAnsiColor(colors, 2, FALLBACK_OK), surface, 4.5)
+    const aurora1Raw = mixRgb(pickAnsiColor(colors, 6, isDark ? FALLBACK_AURORA_1_DARK : FALLBACK_AURORA_1_LIGHT), isDark ? FALLBACK_AURORA_1_DARK : FALLBACK_AURORA_1_LIGHT, 0.45)
+    const aurora2Raw = mixRgb(stateOk, isDark ? FALLBACK_AURORA_2_DARK : FALLBACK_AURORA_2_LIGHT, 0.5)
+    const aurora3Raw = mixRgb(pickAnsiColor(colors, 5, isDark ? FALLBACK_AURORA_3_DARK : FALLBACK_AURORA_3_LIGHT), isDark ? FALLBACK_AURORA_3_DARK : FALLBACK_AURORA_3_LIGHT, 0.65)
     return {
         isDark,
         canvas,
@@ -264,8 +280,12 @@ function derivePaletteCore (
         stateRun,
         focus: ensureContrast(focusTarget, surface, 4.5),
         stateWait: ensureContrast(pickAnsiColor(colors, 3, FALLBACK_WAIT), surface, 4.5),
-        stateOk: ensureContrast(pickAnsiColor(colors, 2, FALLBACK_OK), surface, 4.5),
+        stateOk,
         stateErr: ensureContrast(pickAnsiColor(colors, 1, FALLBACK_ERR), surface, 4.5),
+        aurora1: ensureContrast(aurora1Raw, termBg, 3.5),
+        aurora2: ensureContrast(aurora2Raw, termBg, 3.5),
+        aurora3: ensureContrast(aurora3Raw, termBg, 3.2),
+        auroraWait2: ensureContrast(isDark ? FALLBACK_AURORA_WAIT_2_DARK : FALLBACK_AURORA_WAIT_2_LIGHT, termBg, 3.5),
         termBg,
         termFgSafe: ensureContrast(termFg, termBg, 4.5),
     }
@@ -301,6 +321,12 @@ function buildPaletteTokens (core: DerivedPaletteCore): Record<string, string> {
         '--ts-delegated-bg': toHex(mixRgb(surface, stateWait, isDark ? 0.12 : 0.11)),
         '--ts-trigger-hover-bg': isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.07)',
         '--ts-backdrop': isDark ? 'rgba(7, 11, 14, 0.72)' : 'rgba(15, 23, 32, 0.42)',
+        '--ts-aurora-1': toHex(core.aurora1),
+        '--ts-aurora-2': toHex(core.aurora2),
+        '--ts-aurora-3': toHex(core.aurora3),
+        '--ts-aurora-wait-1': toHex(stateWait),
+        '--ts-aurora-wait-2': toHex(core.auroraWait2),
+        '--ts-aurora-veil-scale': isDark ? '1' : '0.68',
         '--ts-term-bg': toHex(core.termBg),
         '--ts-term-fg': toHex(core.termFgSafe),
     }

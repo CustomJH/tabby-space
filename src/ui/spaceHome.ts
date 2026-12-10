@@ -1,10 +1,23 @@
 import { TabbySpaceBridge } from '../adapters/tabbyBridge'
+import {
+    collectProfileGroups,
+    filterProfiles,
+    flattenVisibleGroupedProfiles,
+    formatProfileTarget,
+    groupFilterKey,
+    groupProfilesIntoSections,
+    isSameGroupFilter,
+    normalizeProfileGroup,
+    ProfileFilterKind,
+    ProfileGroupFilter,
+    ProfileGroupSection,
+    ProfileViewMode,
+    sortProfiles,
+} from '../core/profileGrouping'
 import { SpaceSnapshot } from '../core/spaceManager'
 import { McpServerStatus } from '../mcp/httpServer'
 import { ProfileSummary, SpaceRecord } from '../types'
 import { createSearchSvg, createSpacesGridSvg, wrapSvgIcon } from './icons'
-
-type ProfileFilterKind = 'all' | 'ssh' | 'local'
 
 export interface SpaceHomeCallbacks {
     onOpenOverview: () => void
@@ -20,6 +33,9 @@ export class SpaceHomeController {
     private countEl: HTMLSpanElement | null = null
     private clearBtnEl: HTMLButtonElement | null = null
     private filterRowEl: HTMLDivElement | null = null
+    private groupBarEl: HTMLDivElement | null = null
+    private groupChipsEl: HTMLDivElement | null = null
+    private viewToggleEl: HTMLDivElement | null = null
     private defaultBtnEl: HTMLButtonElement | null = null
     private moreBtnEl: HTMLButtonElement | null = null
     private pickerItemEl: HTMLButtonElement | null = null
@@ -37,6 +53,9 @@ export class SpaceHomeController {
     private lastLocaleKey = ''
     private query = ''
     private filterKind: ProfileFilterKind = 'all'
+    private groupFilter: ProfileGroupFilter = { kind: 'all' }
+    private viewMode: ProfileViewMode = 'list'
+    private readonly collapsedGroups = new Set<string>()
     private focusedIndex = 0
     private visibleProfiles: ProfileSummary[] = []
     private menuOpen = false
@@ -81,6 +100,7 @@ export class SpaceHomeController {
 
         if (spaceChanged) {
             this.resetSearchState()
+            this.groupFilter = { kind: 'all' }
             this.setMenuOpen(false)
         }
         if (becameVisible || (this.profiles === null && !this.loadFailed)) {
@@ -90,6 +110,7 @@ export class SpaceHomeController {
         this.renderHeader()
         this.renderAgentStrip()
         this.renderFilterRow()
+        this.renderGroupBar()
         this.renderProfileList()
 
         if (becameVisible || spaceChanged) {
@@ -142,9 +163,10 @@ export class SpaceHomeController {
         agentStrip.style.display = 'none'
 
         const toolbar = this.buildToolbar()
+        const groupBar = this.buildGroupBar()
         const tableWrap = this.buildTableShell()
 
-        shell.append(header, agentStrip, toolbar, tableWrap)
+        shell.append(header, agentStrip, toolbar, groupBar, tableWrap)
         container.replaceChildren(shell)
 
         this.shellEl = shell
@@ -180,6 +202,35 @@ export class SpaceHomeController {
         return bar
     }
 
+    private buildGroupBar (): HTMLDivElement {
+        const bar = document.createElement('div')
+        bar.className = 'ts-home-group-bar'
+        bar.style.display = 'none'
+
+        const chips = document.createElement('div')
+        chips.className = 'ts-home-groups'
+        chips.setAttribute('role', 'group')
+        chips.setAttribute('aria-label', this.bridge.t('home.groupFilterAria'))
+        chips.addEventListener('wheel', ev => {
+            if (chips.scrollWidth <= chips.clientWidth || Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) {
+                return
+            }
+            ev.preventDefault()
+            chips.scrollLeft += ev.deltaY
+        }, { passive: false })
+
+        const viewToggle = document.createElement('div')
+        viewToggle.className = 'ts-home-filters ts-home-view-toggle'
+        viewToggle.setAttribute('role', 'group')
+        viewToggle.setAttribute('aria-label', this.bridge.t('home.viewModeAria'))
+
+        this.groupBarEl = bar
+        this.groupChipsEl = chips
+        this.viewToggleEl = viewToggle
+        bar.append(chips, viewToggle)
+        return bar
+    }
+
     private buildSearchBox (): HTMLDivElement {
         const box = document.createElement('div')
         box.className = 'ts-home-search-box'
@@ -208,11 +259,13 @@ export class SpaceHomeController {
             this.query = input.value
             this.focusedIndex = 0
             clearBtn.style.display = this.query ? 'inline-flex' : 'none'
+            this.renderGroupBar()
             this.renderProfileList()
         })
         input.addEventListener('keydown', ev => this.handleSearchKeydown(ev))
         clearBtn.addEventListener('click', () => {
             this.resetSearchState()
+            this.renderGroupBar()
             this.renderProfileList()
             input.focus()
         })
@@ -299,6 +352,8 @@ export class SpaceHomeController {
         this.lastLocaleKey = key
         const t = this.bridge.t.bind(this.bridge)
         this.filterRowEl?.setAttribute('aria-label', t('home.filterAria'))
+        this.groupChipsEl?.setAttribute('aria-label', t('home.groupFilterAria'))
+        this.viewToggleEl?.setAttribute('aria-label', t('home.viewModeAria'))
         if (this.defaultBtnEl) this.defaultBtnEl.textContent = t('home.defaultTerminal')
         if (this.searchInputEl) {
             this.searchInputEl.placeholder = t('home.searchPlaceholder')
@@ -334,7 +389,12 @@ export class SpaceHomeController {
             const target = this.visibleProfiles[this.focusedIndex]
             if (target) {
                 void this.bridge.openProfileByIdInActiveSpace(target.id, target.name)
-            } else if (!this.query.trim()) {
+            } else if (
+                !this.query.trim()
+                && this.filterKind === 'all'
+                && this.groupFilter.kind === 'all'
+                && (this.profiles?.length ?? 0) === 0
+            ) {
                 void this.bridge.openDefaultTerminalInActiveSpace()
             }
             return
@@ -348,7 +408,12 @@ export class SpaceHomeController {
                 ev.preventDefault()
                 ev.stopPropagation()
                 this.resetSearchState()
+                this.renderGroupBar()
                 this.renderProfileList()
+            } else if (this.filterKind !== 'all' || this.groupFilter.kind !== 'all') {
+                ev.preventDefault()
+                ev.stopPropagation()
+                this.resetAllFilters()
             }
         }
     }
@@ -366,7 +431,7 @@ export class SpaceHomeController {
         if (!this.listEl) {
             return
         }
-        const rows = Array.from(this.listEl.children) as HTMLElement[]
+        const rows = Array.from(this.listEl.querySelectorAll<HTMLElement>('.ts-home-row'))
         let activeId = ''
         for (let i = 0; i < rows.length; i++) {
             const active = i === this.focusedIndex
@@ -535,10 +600,10 @@ export class SpaceHomeController {
     }
 
     private renderFilterRow (): void {
-        if (!this.filterRowEl) {
+        if (!this.filterRowEl || this.profiles === null) {
             return
         }
-        const all = this.profiles ?? []
+        const all = this.profiles
         const hasSsh = all.some(p => p.type.toLowerCase() === 'ssh')
         const hasLocal = all.some(p => p.type.toLowerCase() === 'local')
         if (!hasSsh || !hasLocal) {
@@ -561,11 +626,116 @@ export class SpaceHomeController {
                 this.filterKind = opt.id
                 this.focusedIndex = 0
                 this.renderFilterRow()
+                this.renderGroupBar()
                 this.renderProfileList()
             })
             return btn
         })
         this.filterRowEl.replaceChildren(...buttons)
+    }
+
+    private renderGroupBar (): void {
+        if (!this.groupBarEl || !this.groupChipsEl || !this.viewToggleEl || this.profiles === null) {
+            return
+        }
+        const summary = collectProfileGroups(
+            this.profiles,
+            this.query,
+            this.filterKind,
+            this.groupFilter,
+        )
+        if (!summary.hasNamedGroups) {
+            this.groupFilter = { kind: 'all' }
+            this.groupBarEl.style.display = 'none'
+            return
+        }
+        this.groupBarEl.style.display = 'flex'
+
+        const chips: HTMLButtonElement[] = [
+            this.buildGroupChip(this.bridge.t('common.all'), summary.totalCount, { kind: 'all' }),
+        ]
+        for (const bucket of summary.buckets) {
+            const label = bucket.name ?? this.bridge.t('home.groupUngrouped')
+            chips.push(this.buildGroupChip(label, bucket.count, bucket.filter, bucket.key))
+        }
+        this.groupChipsEl.replaceChildren(...chips)
+        this.renderViewModeToggle()
+    }
+
+    private buildGroupChip (
+        label: string,
+        count: number,
+        filter: ProfileGroupFilter,
+        sectionKey?: string,
+    ): HTMLButtonElement {
+        const key = groupFilterKey(filter)
+        const active = isSameGroupFilter(this.groupFilter, filter)
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.dataset.groupKey = key
+        btn.className = active ? 'ts-home-group-chip is-active' : 'ts-home-group-chip'
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false')
+        btn.title = `${label} (${count})`
+
+        const nameEl = document.createElement('span')
+        nameEl.className = 'ts-home-group-chip-label'
+        nameEl.textContent = label
+        const countEl = document.createElement('span')
+        countEl.className = 'ts-home-group-chip-count'
+        countEl.textContent = String(count)
+        btn.append(nameEl, countEl)
+
+        btn.addEventListener('click', ev => {
+            if (filter.kind === 'all' || active) {
+                this.groupFilter = { kind: 'all' }
+            } else {
+                this.groupFilter = filter
+                if (sectionKey) this.collapsedGroups.delete(sectionKey)
+            }
+            this.focusedIndex = 0
+            this.renderGroupBar()
+            this.renderProfileList()
+            const chips = Array.from(this.groupChipsEl?.querySelectorAll<HTMLButtonElement>('.ts-home-group-chip') ?? [])
+            if (ev.detail === 0) {
+                const targetKey = groupFilterKey(this.groupFilter)
+                chips.find(el => el.dataset.groupKey === targetKey)?.focus()
+            }
+            chips.find(el => el.classList.contains('is-active'))
+                ?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+        })
+        return btn
+    }
+
+    private renderViewModeToggle (): void {
+        if (!this.viewToggleEl) {
+            return
+        }
+        const modes: Array<{ id: ProfileViewMode, label: string }> = [
+            { id: 'list', label: this.bridge.t('home.viewList') },
+            { id: 'grouped', label: this.bridge.t('home.viewGrouped') },
+        ]
+        const buttons = modes.map(mode => {
+            const active = this.viewMode === mode.id
+            const btn = document.createElement('button')
+            btn.type = 'button'
+            btn.dataset.viewMode = mode.id
+            btn.className = active ? 'ts-home-filter is-active' : 'ts-home-filter'
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false')
+            btn.textContent = mode.label
+            btn.addEventListener('click', ev => {
+                if (this.viewMode === mode.id) return
+                this.viewMode = mode.id
+                this.focusedIndex = 0
+                this.renderViewModeToggle()
+                this.renderProfileList()
+                if (ev.detail === 0) {
+                    const toggles = Array.from(this.viewToggleEl?.querySelectorAll<HTMLButtonElement>('button') ?? [])
+                    toggles.find(el => el.dataset.viewMode === mode.id)?.focus()
+                }
+            })
+            return btn
+        })
+        this.viewToggleEl.replaceChildren(...buttons)
     }
 
     private async refreshProfiles (): Promise<void> {
@@ -584,6 +754,7 @@ export class SpaceHomeController {
             this.loadingProfiles = false
             if (this.visible) {
                 this.renderFilterRow()
+                this.renderGroupBar()
                 this.renderProfileList()
             }
         }
@@ -595,6 +766,7 @@ export class SpaceHomeController {
         }
         if (this.loadFailed) {
             this.visibleProfiles = []
+            this.searchInputEl?.removeAttribute('aria-activedescendant')
             this.countEl.textContent = this.bridge.t('common.error')
             this.listEl.replaceChildren(this.buildStateRow(
                 this.bridge.t('home.loadError'),
@@ -608,44 +780,142 @@ export class SpaceHomeController {
         }
         if (this.profiles === null) {
             this.visibleProfiles = []
+            this.searchInputEl?.removeAttribute('aria-activedescendant')
             this.countEl.textContent = this.bridge.t('common.loading')
             this.listEl.replaceChildren(this.buildStateRow(this.bridge.t('home.loadingList'), null, false))
             return
         }
 
-        const matched = filterProfiles(this.profiles, this.query, this.filterKind)
-        this.visibleProfiles = matched
-        if (this.focusedIndex >= matched.length) {
-            this.focusedIndex = 0
-        }
+        const matched = filterProfiles(this.profiles, this.query, this.filterKind, this.groupFilter)
+        const hasQuery = Boolean(this.query.trim())
+        const hasStructuredFilter = this.filterKind !== 'all' || this.groupFilter.kind !== 'all'
+        const hasAnyFilter = hasQuery || hasStructuredFilter
 
-        this.countEl.textContent = (this.query.trim() || this.filterKind !== 'all')
+        this.countEl.textContent = hasAnyFilter
             ? `${matched.length} / ${this.profiles.length}`
             : `${this.profiles.length}`
 
         if (matched.length === 0) {
-            const hasFilter = Boolean(this.query.trim() || this.filterKind !== 'all')
-            const msg = this.query.trim()
-                ? this.bridge.t('home.noMatch', { query: this.query.trim() })
-                : this.bridge.t('home.noProfiles')
-            this.listEl.replaceChildren(this.buildStateRow(
-                msg,
-                hasFilter ? this.bridge.t('home.clearSearch') : null,
-                false,
-                () => {
-                    this.resetSearchState()
-                    this.filterKind = 'all'
-                    this.renderFilterRow()
-                    this.renderProfileList()
-                    this.searchInputEl?.focus()
-                },
-            ))
+            this.visibleProfiles = []
+            this.focusedIndex = 0
+            this.renderEmptyMatchState(hasQuery, hasStructuredFilter)
             return
         }
 
+        const useGrouped = this.viewMode === 'grouped'
+            && this.profiles.some(p => normalizeProfileGroup(p.group) !== null)
+        if (useGrouped) {
+            this.renderGroupedRows(matched, hasQuery)
+            return
+        }
+
+        this.visibleProfiles = matched
+        if (this.focusedIndex >= matched.length) {
+            this.focusedIndex = 0
+        }
         const rows = matched.map((profile, idx) => this.buildProfileRow(profile, idx))
         this.listEl.replaceChildren(...rows)
         this.syncFocusedRowClass()
+    }
+
+    private renderEmptyMatchState (hasQuery: boolean, hasStructuredFilter: boolean): void {
+        if (!this.listEl) {
+            return
+        }
+        this.searchInputEl?.removeAttribute('aria-activedescendant')
+        const msg = hasQuery
+            ? this.bridge.t('home.noMatch', { query: this.query.trim() })
+            : hasStructuredFilter
+                ? this.bridge.t('home.noMatchFilter')
+                : this.bridge.t('home.noProfiles')
+        const actionLabel = hasStructuredFilter
+            ? this.bridge.t('home.clearFilters')
+            : hasQuery
+                ? this.bridge.t('home.clearSearch')
+                : null
+        this.listEl.replaceChildren(this.buildStateRow(
+            msg,
+            actionLabel,
+            false,
+            () => {
+                this.resetAllFilters()
+                this.searchInputEl?.focus()
+            },
+        ))
+    }
+
+    private renderGroupedRows (matched: ProfileSummary[], forceExpandAll: boolean): void {
+        if (!this.listEl) {
+            return
+        }
+        const sections = groupProfilesIntoSections(matched)
+        this.visibleProfiles = flattenVisibleGroupedProfiles(sections, this.collapsedGroups, forceExpandAll)
+        if (this.focusedIndex >= this.visibleProfiles.length) {
+            this.focusedIndex = 0
+        }
+
+        const nodes: HTMLElement[] = []
+        let rowIdx = 0
+        for (const section of sections) {
+            const expanded = forceExpandAll || !this.collapsedGroups.has(section.key)
+            nodes.push(this.buildGroupSectionHeader(section, expanded, forceExpandAll))
+            if (!expanded) {
+                continue
+            }
+            for (const profile of section.profiles) {
+                nodes.push(this.buildProfileRow(profile, rowIdx++))
+            }
+        }
+        this.listEl.replaceChildren(...nodes)
+        this.syncFocusedRowClass()
+    }
+
+    private buildGroupSectionHeader (
+        section: ProfileGroupSection,
+        expanded: boolean,
+        lockedOpen: boolean,
+    ): HTMLButtonElement {
+        const label = section.name ?? this.bridge.t('home.groupUngrouped')
+        const head = document.createElement('button')
+        head.type = 'button'
+        head.dataset.sectionKey = section.key
+        head.className = expanded ? 'ts-home-group-head is-expanded' : 'ts-home-group-head is-collapsed'
+        if (lockedOpen) {
+            head.classList.add('is-locked')
+            head.setAttribute('aria-disabled', 'true')
+        }
+        head.setAttribute('aria-expanded', expanded ? 'true' : 'false')
+        head.title = `${label} (${section.profiles.length})`
+
+        const chev = document.createElement('span')
+        chev.className = 'ts-home-group-chevron'
+        chev.textContent = expanded ? '▾' : '▸'
+
+        const nameEl = document.createElement('span')
+        nameEl.className = 'ts-home-group-head-name'
+        nameEl.textContent = label
+
+        const countEl = document.createElement('span')
+        countEl.className = 'ts-home-group-head-count'
+        countEl.textContent = String(section.profiles.length)
+
+        head.append(chev, nameEl, countEl)
+        head.addEventListener('click', ev => {
+            if (lockedOpen) {
+                return
+            }
+            if (this.collapsedGroups.has(section.key)) {
+                this.collapsedGroups.delete(section.key)
+            } else {
+                this.collapsedGroups.add(section.key)
+            }
+            this.renderProfileList()
+            if (ev.detail === 0) {
+                const headers = Array.from(this.listEl?.querySelectorAll<HTMLButtonElement>('.ts-home-group-head') ?? [])
+                headers.find(el => el.dataset.sectionKey === section.key)?.focus()
+            }
+        })
+        return head
     }
 
     private buildProfileRow (profile: ProfileSummary, index: number): HTMLButtonElement {
@@ -672,7 +942,7 @@ export class SpaceHomeController {
 
         const group = document.createElement('span')
         group.className = 'ts-row-group'
-        group.textContent = profile.group ?? '-'
+        group.textContent = normalizeProfileGroup(profile.group) ?? '-'
 
         row.append(name, type, target, group)
         row.title = `${profile.name} (${targetText})`
@@ -727,6 +997,15 @@ export class SpaceHomeController {
             this.clearBtnEl.style.display = 'none'
         }
     }
+
+    private resetAllFilters (): void {
+        this.resetSearchState()
+        this.filterKind = 'all'
+        this.groupFilter = { kind: 'all' }
+        this.renderFilterRow()
+        this.renderGroupBar()
+        this.renderProfileList()
+    }
 }
 
 function createMenuItem (label: string, onClick: () => void): HTMLButtonElement {
@@ -737,61 +1016,4 @@ function createMenuItem (label: string, onClick: () => void): HTMLButtonElement 
     btn.textContent = label
     btn.addEventListener('click', onClick)
     return btn
-}
-
-function sortProfiles (list: ProfileSummary[]): ProfileSummary[] {
-    return [...list].sort((a, b) => {
-        const score = (p: ProfileSummary): number => {
-            if (p.id === 'local:default') {
-                return 0
-            }
-            if (p.type.toLowerCase() === 'ssh') {
-                return 1
-            }
-            if (p.type.toLowerCase() === 'local') {
-                return 2
-            }
-            return 3
-        }
-        const diff = score(a) - score(b)
-        return diff !== 0 ? diff : a.name.localeCompare(b.name)
-    })
-}
-
-function filterProfiles (
-    list: ProfileSummary[],
-    query: string,
-    kind: ProfileFilterKind,
-): ProfileSummary[] {
-    const needle = query.trim().toLowerCase()
-    return list.filter(p => {
-        const type = p.type.toLowerCase()
-        if (kind === 'ssh' && type !== 'ssh') {
-            return false
-        }
-        if (kind === 'local' && type !== 'local') {
-            return false
-        }
-        if (!needle) {
-            return true
-        }
-        const formatted = formatProfileTarget(p)
-        const haystack = `${p.name} ${p.user ?? ''} ${p.host ?? ''} ${formatted} ${p.group ?? ''} ${p.description ?? ''} ${type}`.toLowerCase()
-        return haystack.includes(needle)
-    })
-}
-
-function formatProfileTarget (profile: ProfileSummary, localShellLabel = 'Local shell'): string {
-    if (profile.host) {
-        const userPrefix = profile.user ? `${profile.user}@` : ''
-        const portSuffix = profile.port && profile.port !== 22 ? `:${profile.port}` : ''
-        return `${userPrefix}${profile.host}${portSuffix}`
-    }
-    if (profile.description) {
-        return profile.description
-    }
-    if (profile.group) {
-        return profile.group
-    }
-    return profile.type.toLowerCase() === 'local' ? localShellLabel : profile.type
 }

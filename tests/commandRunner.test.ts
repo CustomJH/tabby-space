@@ -117,3 +117,110 @@ test('CommandRunner wraps comments safely and aborts immediately when tab closes
     assert.equal(result.exitCode, null)
     assert.equal(runner.isRunning('tab-close'), false)
 })
+
+test('CommandRunner supports powershell and cmd modes with negative exit codes', async () => {
+    const runner = new CommandRunner()
+
+    const psChannel = createFakeChannel('tab-ps', (data, emit) => {
+        const beginMatch = /'(__TS_B_[0-9a-f]+__)'/.exec(data)
+        const endMatch = /'(__TS_E_[0-9a-f]+:)'/.exec(data)
+        assert.ok(beginMatch && endMatch)
+        assert.match(data, /\$global:LASTEXITCODE = \$null/)
+        assert.match(data, /\$LASTEXITCODE/)
+        setTimeout(() => {
+            emit(`PS C:\\> ${data}\r\n`)
+            emit(`\r\n${beginMatch[1]}\r\nhello ps\r\n${endMatch[1]}-1073741510__\r\nPS C:\\> `)
+        }, 10)
+    })
+    const psRes = await runner.execCommand(psChannel, { command: 'Get-Date', mode: 'powershell', timeoutMs: 3000 })
+    assert.equal(psRes.mode, 'powershell')
+    assert.equal(psRes.exitCode, -1073741510)
+    assert.equal(psRes.output, 'hello ps')
+
+    let psCommentInput = ''
+    const psCommentChannel = createFakeChannel('tab-ps-comment', (data, emit) => {
+        psCommentInput = data
+        const beginMatch = /'(__TS_B_[0-9a-f]+__)'/.exec(data)
+        const endMatch = /'(__TS_E_[0-9a-f]+:)'/.exec(data)
+        assert.ok(beginMatch && endMatch)
+        setTimeout(() => {
+            emit(`\r\n${beginMatch[1]}\r\nok\r\n${endMatch[1]}0__\r\n`)
+        }, 5)
+    })
+    const psCommentRes = await runner.execCommand(psCommentChannel, { command: 'Write-Output ok # trailing comment', mode: 'powershell', timeoutMs: 3000 })
+    assert.equal(psCommentRes.exitCode, 0)
+    assert.match(psCommentInput, /FromBase64String/)
+
+    const cmdChannel = createFakeChannel('tab-cmd', (data, emit) => {
+        const beginMatch = /echo (__TS_B_[0-9a-f]+__)/.exec(data)
+        const endMatch = /call echo (__TS_E_[0-9a-f]+:)\^%ERRORLEVEL\^%__/.exec(data)
+        assert.ok(beginMatch && endMatch)
+        setTimeout(() => {
+            emit(`C:\\> ${data}\r\n`)
+            // Include a trailing space after beginTag to mirror real cmd.exe spacing quirks.
+            emit(`\r\n${beginMatch[1]} \r\nhi cmd\r\n${endMatch[1]}5__\r\nC:\\> `)
+        }, 10)
+    })
+    const cmdRes = await runner.execCommand(cmdChannel, { command: 'dir', mode: 'cmd', timeoutMs: 3000 })
+    assert.equal(cmdRes.mode, 'cmd')
+    assert.equal(cmdRes.exitCode, 5)
+    assert.equal(cmdRes.output, 'hi cmd')
+
+    const ansiBeginChannel = createFakeChannel('tab-raw-ansi', (data, emit) => {
+        const beginMatch = /'(__TS_B_[0-9a-f]+__)'/.exec(data)
+        const endMatch = /'(__TS_E_[0-9a-f]+:)'/.exec(data)
+        assert.ok(beginMatch && endMatch)
+        setTimeout(() => {
+            emit(`echo ${data}\r\n\x1b[0m${beginMatch[1]}\r\n\x1b[32mgreen\x1b[0m\r\n${endMatch[1]}0__\r\n`)
+        }, 10)
+    })
+    const ansiRawRes = await runner.execCommand(ansiBeginChannel, { command: 'echo green', rawOutput: true, timeoutMs: 3000 })
+    assert.equal(ansiRawRes.exitCode, 0)
+    assert.equal(ansiRawRes.output, '\x1b[32mgreen\x1b[0m')
+})
+
+test('CommandRunner sends Ctrl+C on timeout when onTimeout=abort, tracks active commands per pane, and aborts cleanly', async () => {
+    const runner = new CommandRunner()
+    const sentInputs: string[] = []
+    const timeoutChannel = createFakeChannel('tab-to', (data) => {
+        sentInputs.push(data)
+    })
+
+    const timedOut = await runner.execCommand(timeoutChannel, {
+        command: 'sleep 99',
+        timeoutMs: 500,
+        onTimeout: 'abort',
+    })
+    assert.equal(timedOut.timedOut, true)
+    assert.equal(timedOut.abortedOnTimeout, true)
+    assert.equal(sentInputs[sentInputs.length - 1], '\x03')
+
+    const pane0 = { ...createFakeChannel('tab-split', () => {}), paneIndex: 0 }
+    const pane1 = { ...createFakeChannel('tab-split', () => {}), paneIndex: 1 }
+
+    const p0 = runner.execCommand(pane0, { command: 'tail -f /var/log/a', timeoutMs: 10_000 })
+    const p1 = runner.execCommand(pane1, { command: 'tail -f /var/log/b', timeoutMs: 10_000 })
+
+    assert.equal(runner.isRunning('tab-split', 0), true)
+    assert.equal(runner.isRunning('tab-split', 1), true)
+    assert.equal(runner.listActiveCommands(new Set(['tab-split'])).length, 2)
+    assert.equal(runner.getActiveCommand('tab-split', 1)?.command, 'tail -f /var/log/b')
+
+    let sigintCount = 0
+    const abortRes = runner.abortCommand('tab-split', () => {
+        sigintCount++
+        return true
+    }, 0)
+    assert.equal(abortRes.aborted, true)
+    assert.equal(abortRes.wasRunning, true)
+    assert.equal(abortRes.signalSent, true)
+    assert.equal(sigintCount, 1)
+
+    await p0
+    assert.equal(runner.isRunning('tab-split', 0), false)
+    assert.equal(runner.isRunning('tab-split', 1), true)
+
+    runner.cancelPane('tab-split', 1, 'Session reconnecting')
+    await p1
+    assert.equal(runner.isRunning('tab-split'), false)
+})

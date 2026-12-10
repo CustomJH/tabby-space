@@ -22,6 +22,8 @@ const AUDIT_CASES = [
     { name: 'home-620', screen: 'home', width: 620, height: 600, openMenu: true },
     { name: 'home-720', screen: 'home', width: 720, height: 600, openMenu: true },
     { name: 'home-920', screen: 'home', width: 920, height: 640, openMenu: true },
+    { name: 'home-grouped-620', screen: 'home-grouped', width: 620, height: 600 },
+    { name: 'home-grouped-920', screen: 'home-grouped', width: 920, height: 640 },
     { name: 'overview-680', screen: 'overview', width: 680, height: 640, openMenu: true },
     { name: 'overview-760', screen: 'overview', width: 760, height: 640, openMenu: true },
     { name: 'overview-1040', screen: 'overview', width: 1040, height: 680, openMenu: true },
@@ -108,6 +110,13 @@ function renderSettingsHtml (lang: 'ko' | 'en'): string {
                     <input type="text" inputmode="numeric" class="ts-field ts-field-num ts-mono" value="15232" />
                     <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('common.apply'))}</button>
                     <button type="button" class="ts-s-btn">\${escapeHtml(t('common.reset'))}</button>
+                </div>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.mcpToolMode'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.mcpToolModeDesc'))}</div></div>
+                <div class="ts-seg-group" role="radiogroup">
+                    <label class="ts-seg-opt is-active"><input type="radio" name="tsMcpToolMode" checked /><span>\${escapeHtml(t('settings.mcpToolModeAdapter'))}</span></label>
+                    <label class="ts-seg-opt"><input type="radio" name="tsMcpToolMode" /><span>\${escapeHtml(t('settings.mcpToolModeIndividual'))}</span></label>
                 </div>
             </div>
             <div class="ts-spec-row">
@@ -268,7 +277,10 @@ function createMockBridge (lang: 'ko' | 'en') {
             profiles: [
                 { id: 'local', name: 'OS Default Shell', type: 'local', group: 'Local', host: '/bin/zsh' },
                 { id: 'ssh-1', name: '172.16.10.172-nuriadmin', type: 'ssh', group: 'Production', host: '172.16.10.172', port: 7980, user: 'nuriadmin' },
+                { id: 'ssh-1b', name: '172.16.10.174-nuriapp', type: 'ssh', group: 'Production', host: '172.16.10.174', port: 7980, user: 'nuriapp' },
                 { id: 'ssh-2', name: '122.199.180.197-rnd1', type: 'ssh', group: 'Staging', host: '122.199.180.197', port: 7980, user: 'rnd1' },
+                { id: 'ssh-3', name: 'vn-dev-gateway', type: 'ssh', group: 'Imported from .ssh/config', host: '10.20.30.40', port: 22, user: 'dev' },
+                { id: 'ssh-4', name: 'sandbox-standalone', type: 'ssh', group: null, host: '192.168.10.5', port: 22, user: 'yun' },
             ],
         }),
         getSpacePreview: (spaceId: string) => ({
@@ -316,13 +328,17 @@ function createMockBridge (lang: 'ko' | 'en') {
     }
     const bridge: any = createMockBridge(opts.lang)
     stage.style.height = opts.height + 'px'
-    if (opts.screen === 'home') {
+    if (opts.screen === 'home' || opts.screen === 'home-grouped') {
         const container = document.createElement('div')
         container.className = 'ts-empty-space'
         stage.appendChild(container)
         const home = new SpaceHomeController(bridge, { onOpenOverview: () => {}, onCreateSpace: () => {}, onEditSpace: () => {} })
         home.sync(container, bridge.spaceManager.getSnapshot().spaces[0], bridge.spaceManager.getSnapshot(), bridge.mcpServer.getStatus())
         await new Promise(r => setTimeout(r, 40))
+        if (opts.screen === 'home-grouped') {
+            const groupedBtn = container.querySelectorAll('.ts-home-view-toggle button')[1] as HTMLButtonElement | undefined
+            groupedBtn?.click()
+        }
         if (opts.openMenu) (container.querySelector('.ts-menu-wrap button') as HTMLButtonElement | null)?.click()
         return
     }
@@ -343,7 +359,20 @@ function createMockBridge (lang: 'ko' | 'en') {
     content.style.cssText = 'width:100%;height:100%;position:relative;'
     const tabBody = document.createElement('tab-body')
     tabBody.className = 'content-tab-active'
-    tabBody.style.cssText = 'position:absolute;inset:0;'
+    tabBody.style.cssText = 'position:absolute;inset:0;padding:12px 16px;background:#070B0E;color:#B4C1CD;font:12.5px/1.55 JetBrains Mono,SF Mono,Menlo,monospace;white-space:pre;overflow:hidden;'
+    tabBody.textContent = [
+        'ops@prod-cluster:~$ terraform plan -out=tfplan',
+        'module.ingress.kubernetes_deployment.gateway: Refreshing state...',
+        'module.worker.aws_autoscaling_group.pool: Refreshing state...',
+        '  ~ resource "kubernetes_deployment" "gateway" {',
+        '      ~ replicas = 3 -> 4',
+        '    }',
+        'Plan: 0 to add, 1 to change, 0 to destroy.',
+        'ops@prod-cluster:~$ kubectl get pods -n production',
+        'NAME                           READY   STATUS    RESTARTS   AGE',
+        'api-gateway-7d8f9c6b4-x2k9p    1/1     Running   0          4d',
+        'worker-pool-6b54f79c8-m9q2l    1/1     Running   0          4d',
+    ].join('\\n')
     content.appendChild(tabBody)
     appRoot.appendChild(content)
     stage.appendChild(appRoot)
@@ -440,7 +469,7 @@ function buildDomCheckScript () {
         };
         const singleLineSelectors = [
             ".ts-btn", ".ts-s-btn", ".ts-seg-opt", ".ts-switch",
-            ".ts-ov-act-btn", ".ts-tab-btn", ".ts-home-filter",
+            ".ts-ov-act-btn", ".ts-tab-btn", ".ts-home-filter", ".ts-home-group-chip", ".ts-home-group-head",
             ".ts-client-tag", ".ts-client-state", ".ts-server-badge",
             ".ts-agent-bar-state", ".ts-agent-bar-name",
             ".ts-ov-menu-item", ".ts-home-menu-item",
@@ -472,7 +501,7 @@ function buildDomCheckScript () {
                 }
             }
         }
-        const containers = stage.querySelectorAll(".ts-settings, .ts-home-toolbar, .ts-home-header, .ts-ov-header, .ts-ov-tile, .ts-agent-bar, .ts-approval-card, .ts-modal, .ts-menu-pop");
+        const containers = stage.querySelectorAll(".ts-settings, .ts-home-toolbar, .ts-home-group-bar, .ts-home-header, .ts-ov-header, .ts-ov-tile, .ts-agent-bar, .ts-approval-card, .ts-modal, .ts-menu-pop");
         for (const box of containers) {
             if (!isVisible(box)) continue;
             const br = box.getBoundingClientRect();
@@ -483,7 +512,7 @@ function buildDomCheckScript () {
                 findings.push({ kind: "container-scroll-overflow", el: describe(box), detail: "scrollW=" + Math.round(box.scrollWidth) + " > clientW=" + Math.round(box.clientWidth) });
             }
         }
-        const rowSelectors = [".ts-spec-row", ".ts-spec-top-line", ".ts-section-head", ".ts-settings-head", ".ts-client-row", ".ts-home-header", ".ts-home-toolbar", ".ts-ov-header", ".ts-ov-tile-head", ".ts-ov-tile-foot", ".ts-agent-bar", ".ts-approval-head", ".ts-approval-actions"];
+        const rowSelectors = [".ts-spec-row", ".ts-spec-top-line", ".ts-section-head", ".ts-settings-head", ".ts-client-row", ".ts-home-header", ".ts-home-toolbar", ".ts-home-group-bar", ".ts-ov-header", ".ts-ov-tile-head", ".ts-ov-tile-foot", ".ts-agent-bar", ".ts-approval-head", ".ts-approval-actions"];
         for (const row of stage.querySelectorAll(rowSelectors.join(","))) {
             if (!isVisible(row)) continue;
             const rr = row.getBoundingClientRect();
@@ -505,11 +534,31 @@ function buildDomCheckScript () {
         }
         const rail = stage.querySelector(".ts-rail");
         const agentBar = stage.querySelector(".ts-agent-bar");
+        const aurora = stage.querySelector(".ts-agent-aurora");
         if (rail && agentBar && isVisible(rail) && isVisible(agentBar)) {
             const rr = rail.getBoundingClientRect();
             const ar = agentBar.getBoundingClientRect();
             if (Math.min(rr.right, ar.right) - Math.max(rr.left, ar.left) > 1 && Math.min(rr.bottom, ar.bottom) - Math.max(rr.top, ar.top) > 1) {
                 findings.push({ kind: "rail-overlap", el: ".ts-rail <> .ts-agent-bar", detail: "rail overlaps agent bar" });
+            }
+        }
+        if (aurora && isVisible(aurora)) {
+            const ast = getComputedStyle(aurora);
+            if (ast.pointerEvents !== "none") {
+                findings.push({ kind: "aurora-blocks-input", el: ".ts-agent-aurora", detail: "pointerEvents=" + ast.pointerEvents });
+            }
+            const aur = aurora.getBoundingClientRect();
+            if (rail && isVisible(rail)) {
+                const rr = rail.getBoundingClientRect();
+                if (Math.min(rr.right, aur.right) - Math.max(rr.left, aur.left) > 1 && Math.min(rr.bottom, aur.bottom) - Math.max(rr.top, aur.top) > 1) {
+                    findings.push({ kind: "aurora-rail-overlap", el: ".ts-rail <> .ts-agent-aurora", detail: "aurora overlaps rail" });
+                }
+            }
+            if (agentBar && isVisible(agentBar)) {
+                const ar = agentBar.getBoundingClientRect();
+                if (aur.top < ar.bottom - 1) {
+                    findings.push({ kind: "aurora-bar-overlap", el: ".ts-agent-bar <> .ts-agent-aurora", detail: "auroraTop=" + Math.round(aur.top) + " < barBottom=" + Math.round(ar.bottom) });
+                }
             }
         }
         const settingsHead = stage.querySelector(".ts-settings-head");

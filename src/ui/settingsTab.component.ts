@@ -109,6 +109,23 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.mcpToolMode') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.mcpToolModeDesc') }}</div>
+                    </div>
+                    <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.mcpToolMode')">
+                        <label class="ts-seg-opt" [class.is-active]="cfg.mcpToolMode === 'adapter'">
+                            <input type="radio" name="tsMcpToolMode" value="adapter" [(ngModel)]="cfg.mcpToolMode" (ngModelChange)="save(false)" />
+                            <span>{{ t('settings.mcpToolModeAdapter') }}</span>
+                        </label>
+                        <label class="ts-seg-opt" [class.is-active]="cfg.mcpToolMode === 'individual'">
+                            <input type="radio" name="tsMcpToolMode" value="individual" [(ngModel)]="cfg.mcpToolMode" (ngModelChange)="save(false)" />
+                            <span>{{ t('settings.mcpToolModeIndividual') }}</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
                         <div class="ts-spec-label">{{ t('settings.legacySse') }}</div>
                         <div class="ts-spec-desc">{{ t('settings.legacySseDesc') }}</div>
                     </div>

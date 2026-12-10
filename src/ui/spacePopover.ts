@@ -420,6 +420,7 @@ export class SpaceOverviewController {
         refs.root.style.setProperty('--ts-accent', space.color)
         refs.root.classList.toggle('is-active', isActive)
         refs.root.classList.toggle('is-busy', space.kind === 'agent' && space.ownership === 'agent' && space.activity.busy)
+        refs.root.classList.toggle('is-agent-standby', space.kind === 'agent' && space.ownership === 'agent' && !space.activity.busy)
         refs.root.classList.toggle('is-delegated', space.kind === 'agent' && space.ownership === 'agentDelegatedToUser')
 
         refs.accentBar.style.backgroundColor = space.color

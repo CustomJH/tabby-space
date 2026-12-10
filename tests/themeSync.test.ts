@@ -9,6 +9,7 @@ import {
     resolveActiveTabbyScheme,
     TabbyColorSchemeLike,
 } from '../src/ui/themeSync'
+import { TABBY_SPACE_CSS } from '../src/ui/styles'
 
 const TABBY_DEFAULT_DARK: TabbyColorSchemeLike = {
     name: 'Tabby Default',
@@ -86,6 +87,10 @@ test('deriveThemePalette produces distinct surfaces and readable contrast for da
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-state-wait']), surface) >= 4.5)
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-state-ok']), surface) >= 4.5)
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-state-err']), surface) >= 4.5)
+        assert.ok(parseCssColor(palette.tokens['--ts-aurora-1']))
+        assert.ok(parseCssColor(palette.tokens['--ts-aurora-2']))
+        assert.ok(parseCssColor(palette.tokens['--ts-aurora-3']))
+        assert.equal(palette.tokens['--ts-aurora-veil-scale'], '1')
     }
 })
 
@@ -103,6 +108,10 @@ test('deriveThemePalette adapts light color schemes with guaranteed contrast on 
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-state-wait']), surface) >= 4.5)
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-state-run']), surface) >= 4.5)
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-state-err']), surface) >= 4.5)
+        assert.ok(parseCssColor(palette.tokens['--ts-aurora-1']))
+        assert.ok(parseCssColor(palette.tokens['--ts-aurora-2']))
+        assert.ok(parseCssColor(palette.tokens['--ts-aurora-3']))
+        assert.equal(palette.tokens['--ts-aurora-veil-scale'], '0.68')
     }
 
     const override = deriveThemePalette(DRACULA, {
@@ -114,6 +123,14 @@ test('deriveThemePalette adapts light color schemes with guaranteed contrast on 
     assert.equal(override.isDark, false)
     assert.equal(override.tokens['--ts-bg-canvas'], '#f5f5f5')
     assert.equal(override.tokens['--ts-term-bg'], '#282a36')
+    assert.ok(contrastRatio(mustParse(override.tokens['--ts-state-run']), mustParse(override.tokens['--ts-bg-surface'])) >= 4.5)
+})
+
+test('TABBY_SPACE_CSS keeps aurora frame centered under reduced motion, honors body.no-animations, and uses accessible rail contrast', () => {
+    assert.match(TABBY_SPACE_CSS, /\.ts-aurora-frame::before\s*\{[^}]*transform:\s*translate3d\(-50%,\s*-50%,\s*0\);/)
+    assert.match(TABBY_SPACE_CSS, /\.ts-space-btn\.is-agent-busy\s*\{[^}]*color:\s*var\(--ts-state-run\);/)
+    assert.match(TABBY_SPACE_CSS, /body\.no-animations\s+\.ts-agent-aurora\s+\*/)
+    assert.match(TABBY_SPACE_CSS, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
 })
 
 test('resolveActiveTabbyScheme follows colorSchemeMode, platform theme, and ThemesService', () => {

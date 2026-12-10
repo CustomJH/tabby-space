@@ -12,6 +12,7 @@ import {
     PlatformService,
     Profile,
     ProfilesService,
+    SplitDirection,
     SplitTabComponent,
     ThemesService,
 } from 'tabby-core'
@@ -25,18 +26,33 @@ import {
     ResolvedLanguage,
     resolveLanguage,
 } from '../i18n'
-
-interface SshSessionLike {
-    open: boolean
-    openSFTP (): Promise<SFTPSession>
-}
-
-interface SshTabLike extends BaseTerminalTabComponent<any> {
-    sshSession: SshSessionLike | null
-    openSFTP (): Promise<void>
-}
 import { ApprovalManager } from '../core/approvalManager'
+import {
+    bindPaneOwnership,
+    isTerminalSessionClosed as checkTerminalSessionClosed,
+    observeSplitTabPanes,
+    PaneOwnershipEntry,
+    resolveQuickConnectFromProviders,
+    SplitTabObservableLike,
+    TerminalSessionSnapshotLike,
+    TrackableTerminalLike,
+    trackTerminalSessionClose,
+} from '../core/bridgeHelpers'
 import { CommandRunner, paginateLines, TerminalIoChannel } from '../core/commandRunner'
+import {
+    decodeSftpWritePayload,
+    DEFAULT_SFTP_READ_MAX_BYTES,
+    HARD_SFTP_READ_MAX_BYTES,
+    parseChmodMode,
+    readBoundedSftpBytes,
+    SftpClientLike,
+    sftpDelete as runSftpDelete,
+    sftpMkdir as runSftpMkdir,
+    SftpTransferManager,
+    withSftpAutoRecovery,
+    wrapSftpError,
+    writeSftpBytes,
+} from '../core/sftpOperations'
 import { resolvePersistedUserSpaces, SpaceManager } from '../core/spaceManager'
 import { McpHttpServer, McpServerStatus } from '../mcp/httpServer'
 import { McpProtocolHandler, McpToolBackend } from '../mcp/protocol'
@@ -53,15 +69,62 @@ import {
     DEFAULT_TABBY_SPACE_CONFIG,
     DEFAULT_USER_SPACE_ID,
     ExecCommandResult,
+    ExecMode,
+    ExecTimeoutAction,
+    InputSignal,
+    KeyboardInteractivePromptInfo,
+    PaneSnapshot,
     parseMcpPort,
     ProfileSummary,
+    RunningCommandInfo,
+    SessionEnvironmentInfo,
     SftpEntry,
+    SftpTransferRecord,
+    SftpTransferState,
     SpaceError,
     SpacePreviewData,
     SpaceRecord,
+    SplitPaneDirection,
     TabbySpaceConfig,
     TabSnapshot,
 } from '../types'
+
+interface SshForwardedPortLike {
+    type?: string
+    host?: string
+    port?: number
+    targetAddress?: string
+    targetPort?: number
+    description?: string
+}
+
+interface SshSessionLike {
+    open: boolean
+    sftp?: unknown
+    forwardedPorts?: SshForwardedPortLike[]
+    openSFTP (): Promise<SFTPSession>
+}
+
+interface KeyboardInteractivePromptLike {
+    name?: string
+    instruction?: string
+    prompts: Array<{ prompt: string, echo?: boolean }>
+    responses: string[]
+    respond (): void
+    reject (): void
+}
+
+interface SshTabLike extends BaseTerminalTabComponent<any> {
+    sshSession: SshSessionLike | null
+    activeKIPrompt?: KeyboardInteractivePromptLike | null
+    openSFTP (): Promise<void>
+}
+
+interface ConnectableTabLike extends BaseTerminalTabComponent<any> {
+    reconnect?: () => Promise<void>
+    initializeSession?: () => Promise<void>
+    reconnectOffered?: boolean
+}
 
 interface PendingAgentOpen {
     spaceId: string
@@ -73,16 +136,19 @@ interface PendingAgentOpen {
 // Ignore xterm focus-in/out report escape sequences when detecting human typing.
 const FOCUS_REPORT_IN = '\x1b[I'
 const FOCUS_REPORT_OUT = '\x1b[O'
-const DEFAULT_SFTP_MAX_BYTES = 256 * 1024
-const HARD_SFTP_MAX_BYTES = 4 * 1024 * 1024
-const SFTP_OPEN_READ = 1
-const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+const SPLIT_DIRECTION_MAP: Record<SplitPaneDirection, SplitDirection> = {
+    right: 'r',
+    bottom: 'b',
+    left: 'l',
+    top: 't',
+}
 
 @Injectable({ providedIn: 'root' })
 export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     readonly spaceManager: SpaceManager
     readonly approvalManager: ApprovalManager
     readonly commandRunner: CommandRunner
+    readonly sftpTransfers: SftpTransferManager
     readonly mcpProtocol: McpProtocolHandler
     readonly mcpServer: McpHttpServer
 
@@ -91,7 +157,11 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     private readonly tabIds = new WeakMap<BaseTabComponent, string>()
     private readonly tabsById = new Map<string, BaseTabComponent>()
     private readonly inputSubsByTabId = new Map<string, Subscription>()
-    private readonly boundTerminals = new WeakSet<object>()
+    private readonly inputPaneOwners = new WeakMap<object, PaneOwnershipEntry<BaseTabComponent>>()
+    private readonly boundInputSplits = new WeakSet<object>()
+    private readonly sessionPaneOwners = new WeakMap<object, PaneOwnershipEntry<BaseTabComponent>>()
+    private readonly trackedSessionSplits = new WeakSet<object>()
+    private readonly closedTerminals = new WeakSet<object>()
     private readonly sftpCache = new WeakMap<object, Promise<SFTPSession>>()
     private tabSeq = 0
     private pendingAgentOpen: PendingAgentOpen | null = null
@@ -118,6 +188,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         this.spaceManager = new SpaceManager()
         this.approvalManager = new ApprovalManager()
         this.commandRunner = new CommandRunner()
+        this.sftpTransfers = new SftpTransferManager()
         this.mcpProtocol = new McpProtocolHandler(this)
         this.mcpServer = new McpHttpServer(this.mcpProtocol, {
             port: DEFAULT_TABBY_SPACE_CONFIG.mcpPort,
@@ -194,6 +265,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             sub.unsubscribe()
         }
         this.inputSubsByTabId.clear()
+        this.sftpTransfers.dispose()
         this.approvalManager.dispose()
         void this.mcpServer.stop()
     }
@@ -205,9 +277,11 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             ? Math.min(86_400, Math.max(10, Math.floor(raw.approvalTimeoutSec)))
             : DEFAULT_TABBY_SPACE_CONFIG.approvalTimeoutSec
         const rawLanguage = raw.language === 'en' || raw.language === 'ko' ? raw.language : 'auto'
+        const rawToolMode = raw.mcpToolMode === 'individual' ? 'individual' : 'adapter'
         return {
             mcpEnabled: raw.mcpEnabled ?? DEFAULT_TABBY_SPACE_CONFIG.mcpEnabled,
             mcpPort: rawPort,
+            mcpToolMode: rawToolMode,
             mcpEnableLegacySse: raw.mcpEnableLegacySse ?? DEFAULT_TABBY_SPACE_CONFIG.mcpEnableLegacySse,
             mcpAuthToken: typeof raw.mcpAuthToken === 'string' ? raw.mcpAuthToken : '',
             approvalMode: raw.approvalMode === 'approve' ? 'approve' : 'auto',
@@ -237,6 +311,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                 userSpaces: DEFAULT_TABBY_SPACE_CONFIG.userSpaces.map(s => ({ ...s })),
             }
         }
+        const prevToolMode = this.mcpProtocol.getToolMode()
         const target = this.config.store.tabbySpace as Record<string, unknown>
         for (const [key, value] of Object.entries(patch)) {
             if (value === undefined) {
@@ -250,6 +325,11 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                 continue
             }
             target[key] = value
+        }
+        const nextToolMode = this.getConfig().mcpToolMode
+        this.mcpProtocol.setToolMode(nextToolMode)
+        if (nextToolMode !== prevToolMode) {
+            this.mcpServer.notifyToolsListChanged()
         }
         if (patch.persistSpacesOnExit !== undefined) {
             target.userSpaces = resolvePersistedUserSpaces(
@@ -339,6 +419,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
     private async runReconcileMcpServer (forceRestart: boolean): Promise<McpServerStatus> {
         const cfg = this.getConfig()
+        this.mcpProtocol.setToolMode(cfg.mcpToolMode)
         if (!cfg.mcpEnabled) {
             await this.mcpServer.stop()
             return this.mcpServer.getStatus()
@@ -423,6 +504,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     takeControlByUser (spaceId: string): void {
         this.spaceManager.takeControlByUser(spaceId)
         this.approvalManager.denyAllForSpace(spaceId, 'User took control of the space')
+        this.sftpTransfers.cancelForSpace(spaceId)
     }
 
     returnControlToAgent (spaceId: string): void {
@@ -618,6 +700,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
     async handOffSpace (params: { spaceId: string, reason: string }): Promise<{ space: SpaceRecord }> {
         this.approvalManager.denyAllForSpace(params.spaceId, 'Space handed off to user')
+        this.sftpTransfers.cancelForSpace(params.spaceId)
         const space = this.runInZone(() => {
             const updated = this.spaceManager.handOffToUser(params.spaceId, params.reason)
             this.notifications.notice(`Tabby Space [${updated.name}]: ${updated.handOffReason}`)
@@ -642,6 +725,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         protectedUserTabIds: string[]
     }> {
         this.approvalManager.denyAllForSpace(params.spaceId, 'Agent space finished')
+        this.sftpTransfers.cancelForSpace(params.spaceId)
         const plan = this.runInZone(() => this.spaceManager.planFinishAgentSpace(params.spaceId, params.keep ?? []))
         for (const tabId of plan.closedTabIds) {
             const tab = this.tabsById.get(tabId)
@@ -677,6 +761,39 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         return { profiles: mapped }
     }
 
+    async quickConnect (params: {
+        spaceId: string
+        query: string
+        label?: string
+        waitReadyMs?: number
+    }): Promise<{ tab: TabSnapshot }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const query = params.query.trim()
+        const profile = await this.resolveQuickConnectProfile(query)
+        if (!profile) {
+            throw new SpaceError('QUICK_CONNECT_FAILED', `Could not parse quick-connect target '${query}'`, { query })
+        }
+
+        await this.ensureApproved(
+            space,
+            null,
+            'quick_connect',
+            `Quick connect (${profile.name || query})`,
+            `Target: ${query} (${profile.type})`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+
+        return this.openTabIntoAgentSpace({
+            spaceId: space.id,
+            tool: 'quick_connect',
+            activitySummary: this.t('bridge.actQuickConnect', { target: profile.name || query }),
+            label: params.label,
+            waitReadyMs: params.waitReadyMs ?? 4_000,
+            openFn: () => this.profiles.openNewTabForProfile(profile),
+            failureMessage: `Tabby failed to quick-connect '${query}'`,
+        })
+    }
+
     async listTabs (params?: { spaceId?: string, includeUserSpaces?: boolean }): Promise<{ tabs: TabSnapshot[] }> {
         this.registerExistingTabs()
         if (params?.spaceId) {
@@ -710,52 +827,76 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         await this.ensureApproved(space, null, 'tab_open', `Open tab (${profile.name})`, `Profile: ${profile.name} (${profile.type})`)
         this.spaceManager.assertAgentControl(space.id)
 
+        return this.openTabIntoAgentSpace({
+            spaceId: space.id,
+            tool: 'tab_open',
+            activitySummary: this.t('bridge.actOpenTab', { name: profile.name }),
+            label: params.label,
+            waitReadyMs: params.waitReadyMs ?? 4_000,
+            openFn: () => this.profiles.openNewTabForProfile(profile),
+            failureMessage: `Tabby failed to open profile '${profile.name}'`,
+        })
+    }
+
+    private openTabIntoAgentSpace (opts: {
+        spaceId: string
+        tool: string
+        activitySummary: string
+        label?: string
+        waitReadyMs: number
+        openFn: () => Promise<BaseTabComponent | null>
+        failureMessage: string
+    }): Promise<{ tab: TabSnapshot }> {
         return this.enqueueOpenTab(() => this.withActivity(
-            space.id,
-            'tab_open',
-            this.t('bridge.actOpenTab', { name: profile.name }),
+            opts.spaceId,
+            opts.tool,
+            opts.activitySummary,
             async () => {
-                this.spaceManager.assertAgentControl(space.id)
+                this.spaceManager.assertAgentControl(opts.spaceId)
                 const prevActiveTab = this.app.activeTab
                 const prevSpaceId = this.spaceManager.getActiveSpaceId()
 
                 this.pendingAgentOpen = {
-                    spaceId: space.id,
-                    label: params.label,
+                    spaceId: opts.spaceId,
+                    label: opts.label,
                     prevActiveTab,
                     prevSpaceId,
                 }
 
                 let opened: BaseTabComponent | null = null
                 try {
-                    opened = await this.runInZoneAsync(() => this.profiles.openNewTabForProfile(profile))
+                    opened = await this.runInZoneAsync(() => opts.openFn())
                 } finally {
                     this.pendingAgentOpen = null
                 }
 
                 if (!opened) {
-                    throw new SpaceError('INTERNAL_ERROR', `Tabby failed to open profile '${profile.name}'`)
+                    throw new SpaceError('INTERNAL_ERROR', opts.failureMessage)
                 }
 
                 const top = this.resolveTopTab(opened)
                 const tabId = this.ensureTabId(top)
                 const record = this.spaceManager.getTab(tabId)
-                    ?? this.spaceManager.registerTab(tabId, { spaceId: space.id, origin: 'agent', label: params.label })
-                if (record.spaceId !== space.id) {
-                    this.spaceManager.moveTabToSpace(tabId, space.id)
+                    ?? this.spaceManager.registerTab(tabId, { spaceId: opts.spaceId, origin: 'agent', label: opts.label })
+                if (record.spaceId !== opts.spaceId) {
+                    this.spaceManager.moveTabToSpace(tabId, opts.spaceId)
                 }
 
-                if (prevSpaceId !== space.id && prevActiveTab && this.app.tabs.includes(prevActiveTab)) {
+                if (prevSpaceId !== opts.spaceId && prevActiveTab && this.app.tabs.includes(prevActiveTab)) {
                     this.runInZone(() => this.app.selectTab(prevActiveTab))
                 }
                 this.tickUi()
 
+                this.attachSessionObserver(tabId, top)
                 this.attachUserInputGuard(tabId, top)
 
-                const waitMs = params.waitReadyMs ?? 4_000
+                const waitMs = Math.min(30_000, Math.max(0, Math.floor(opts.waitReadyMs)))
                 if (waitMs > 0) {
                     await this.waitForTerminalReady(top, waitMs)
                 }
+                // Re-scan panes after async recovery/readiness in case child views mounted post-tabOpened$.
+                this.attachSessionObserver(tabId, top)
+                this.attachUserInputGuard(tabId, top)
 
                 const finalTab = this.spaceManager.getTab(tabId)
                 if (!finalTab) {
@@ -799,6 +940,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         }
         const updated = this.spaceManager.adoptTabIntoAgentSpace(params.tabId, space.id, params.label)
         if (liveTop) {
+            this.attachSessionObserver(updated.tabId, liveTop)
             this.attachUserInputGuard(updated.tabId, liveTop)
         }
         return { tab: this.buildSingleTabSnapshot(updated) }
@@ -806,6 +948,8 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
     async releaseTab (params: { spaceId: string, tab: string }): Promise<{ tab: TabSnapshot }> {
         const moved = this.spaceManager.releaseTabFromAgentSpace(params.spaceId, params.tab)
+        this.commandRunner.cancelTab(moved.tabId, 'Tab released to user space')
+        this.sftpTransfers.cancelForTab(moved.tabId)
         return { tab: this.buildSingleTabSnapshot(moved) }
     }
 
@@ -821,11 +965,196 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         return { closed: true, tabId: record.tabId, label: record.label }
     }
 
+    async selectTab (params: { spaceId: string, tab: string, focusWindow?: boolean }): Promise<{ tab: TabSnapshot, windowFocused: boolean }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const top = this.tabsById.get(record.tabId)
+        if (!top || !this.app.tabs.includes(top)) {
+            throw new SpaceError('TAB_NOT_FOUND', `Tab '${record.tabId}' is no longer open`, { tabId: record.tabId })
+        }
+
+        this.spaceManager.setLastActiveTab(space.id, record.tabId)
+        let windowFocused = false
+        if (params.focusWindow || this.spaceManager.getActiveSpaceId() === space.id) {
+            this.runInZone(() => {
+                if (params.focusWindow) {
+                    this.spaceManager.selectSpace(space.id)
+                }
+                this.app.selectTab(top)
+            })
+            windowFocused = true
+        }
+        return { tab: this.buildSingleTabSnapshot(record), windowFocused }
+    }
+
+    async duplicateTab (params: { spaceId: string, tab: string, label?: string, waitReadyMs?: number }): Promise<{ tab: TabSnapshot }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const top = this.tabsById.get(record.tabId)
+        if (!top || !this.app.tabs.includes(top)) {
+            throw new SpaceError('TAB_NOT_FOUND', `Tab '${record.tabId}' is no longer open`, { tabId: record.tabId })
+        }
+
+        await this.ensureApproved(
+            space,
+            record.label,
+            'tab_duplicate',
+            `Duplicate tab ${record.label}`,
+            `Duplicate '${top.customTitle || top.title || record.label}' into space '${space.name}'`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const liveTop = this.tabsById.get(liveRecord.tabId)
+        if (!liveTop || !this.app.tabs.includes(liveTop)) {
+            throw new SpaceError('TAB_NOT_FOUND', `Tab '${liveRecord.tabId}' is no longer open`, { tabId: liveRecord.tabId })
+        }
+
+        return this.openTabIntoAgentSpace({
+            spaceId: space.id,
+            tool: 'tab_duplicate',
+            activitySummary: this.t('bridge.actDuplicateTab', { label: liveRecord.label }),
+            label: params.label,
+            waitReadyMs: params.waitReadyMs ?? 4_000,
+            openFn: () => this.app.duplicateTab(liveTop),
+            failureMessage: `Tabby failed to duplicate tab '${liveRecord.label}'`,
+        })
+    }
+
+    async renameTab (params: { spaceId: string, tab: string, title?: string, label?: string }): Promise<{ tab: TabSnapshot }> {
+        if (params.title === undefined && params.label === undefined) {
+            throw new SpaceError('INVALID_PARAMS', 'tab_rename requires at least one of title or label')
+        }
+        const cleanTitle = params.title !== undefined ? params.title.trim() : undefined
+        if (cleanTitle !== undefined && !cleanTitle) {
+            throw new SpaceError('INVALID_PARAMS', 'Tab title must not be empty')
+        }
+        const cleanLabel = params.label !== undefined ? params.label.trim() : undefined
+        if (cleanLabel !== undefined && !cleanLabel) {
+            throw new SpaceError('INVALID_PARAMS', 'Tab label must not be empty')
+        }
+
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        let record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const top = this.tabsById.get(record.tabId)
+        if (!top) {
+            throw new SpaceError('TAB_NOT_FOUND', `Tab '${record.tabId}' is no longer open`, { tabId: record.tabId })
+        }
+
+        if (cleanLabel !== undefined) {
+            record = this.spaceManager.renameTabLabel(space.id, record.tabId, cleanLabel)
+        }
+        if (cleanTitle !== undefined) {
+            this.runInZone(() => {
+                top.customTitle = ''
+                top.setTitle(cleanTitle)
+                top.customTitle = cleanTitle
+                if (typeof this.app.emitTabsChanged === 'function') {
+                    this.app.emitTabsChanged()
+                }
+            })
+        }
+        return { tab: this.buildSingleTabSnapshot(record) }
+    }
+
+    async splitTab (params: {
+        spaceId: string
+        tab: string
+        direction?: SplitPaneDirection
+        paneIndex?: number
+        waitReadyMs?: number
+    }): Promise<{ tab: TabSnapshot, panes: PaneSnapshot[], newPaneIndex: number }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const target = this.resolvePaneTerminal(record.tabId, params.paneIndex)
+        if (!(target.top instanceof SplitTabComponent)) {
+            throw new SpaceError('TAB_NOT_TERMINAL', `Tab '${record.label}' does not support split panes`, { tabId: record.tabId })
+        }
+
+        const direction = params.direction ?? 'right'
+        await this.ensureApproved(
+            space,
+            record.label,
+            'tab_split',
+            `Split tab ${record.label} (${direction})`,
+            `Split pane ${target.paneIndex} of ${record.label} to the ${direction}`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const liveTarget = this.resolvePaneTerminal(liveRecord.tabId, params.paneIndex)
+        if (!(liveTarget.top instanceof SplitTabComponent)) {
+            throw new SpaceError('TAB_NOT_TERMINAL', `Tab '${liveRecord.label}' does not support split panes`, { tabId: liveRecord.tabId })
+        }
+
+        const splitTop = liveTarget.top
+        const splitDir = SPLIT_DIRECTION_MAP[direction]
+        return this.withActivity(space.id, 'tab_split', this.t('bridge.actSplitTab', { label: liveRecord.label }), async () => {
+            const created = await this.runInZoneAsync(() => splitTop.splitTab(liveTarget.term, splitDir))
+            if (!created) {
+                throw new SpaceError('INTERNAL_ERROR', `Tabby failed to split tab '${liveRecord.label}'`)
+            }
+            this.attachSessionObserver(liveRecord.tabId, splitTop)
+            this.attachUserInputGuard(liveRecord.tabId, splitTop)
+            const waitMs = Math.min(30_000, Math.max(0, Math.floor(params.waitReadyMs ?? 3_000)))
+            if (waitMs > 0 && isTerminalTab(created)) {
+                await this.waitForSpecificTerminalReady(created, waitMs)
+            }
+            const panes = this.buildPaneSnapshots(liveRecord.tabId, splitTop)
+            const newPaneIndex = Math.max(0, splitTop.getAllTabs().indexOf(created))
+            return { tab: this.buildSingleTabSnapshot(liveRecord), panes, newPaneIndex }
+        })
+    }
+
+    async listPanes (params: { spaceId: string, tab: string }): Promise<{ tabId: string, label: string, panes: PaneSnapshot[] }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const top = this.tabsById.get(record.tabId)
+        if (!top) {
+            throw new SpaceError('TAB_NOT_FOUND', `Tab '${record.tabId}' is no longer open`, { tabId: record.tabId })
+        }
+        return {
+            tabId: record.tabId,
+            label: record.label,
+            panes: this.buildPaneSnapshots(record.tabId, top),
+        }
+    }
+
+    async focusPane (params: {
+        spaceId: string
+        tab: string
+        paneIndex: number
+    }): Promise<{ tabId: string, label: string, focusedPaneIndex: number, panes: PaneSnapshot[] }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const top = this.tabsById.get(record.tabId)
+        if (!top) {
+            throw new SpaceError('TAB_NOT_FOUND', `Tab '${record.tabId}' is no longer open`, { tabId: record.tabId })
+        }
+        const panes = this.getPaneTabs(top)
+        if (params.paneIndex < 0 || params.paneIndex >= panes.length) {
+            throw new SpaceError('PANE_NOT_FOUND', `Pane index ${params.paneIndex} out of range (0..${Math.max(0, panes.length - 1)})`, {
+                tabId: record.tabId,
+                paneIndex: params.paneIndex,
+                paneCount: panes.length,
+            })
+        }
+        if (top instanceof SplitTabComponent) {
+            this.runInZone(() => top.focus(panes[params.paneIndex]))
+        }
+        return {
+            tabId: record.tabId,
+            label: record.label,
+            focusedPaneIndex: params.paneIndex,
+            panes: this.buildPaneSnapshots(record.tabId, top),
+        }
+    }
+
     async execCommand (params: {
         spaceId: string
         tab: string
         command: string
-        mode?: 'sentinel' | 'raw'
+        mode?: ExecMode
+        onTimeout?: ExecTimeoutAction
+        paneIndex?: number
         timeoutMs?: number
         idleMs?: number
         maxChars?: number
@@ -833,7 +1162,8 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     }): Promise<ExecCommandResult> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const term = this.requireTerminalTab(record.tabId)
+        const resolved = this.resolvePaneTerminal(record.tabId, params.paneIndex)
+        this.assertTerminalSessionOpen(resolved.term, record.tabId, record.label)
 
         const preview = params.command.length > 72 ? `${params.command.slice(0, 72)}...` : params.command
         await this.ensureApproved(space, record.label, 'exec_command', `Run command in ${record.label}`, params.command)
@@ -841,13 +1171,15 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         // Re-check ownership and tab liveness in case the user took control or closed the tab during approval.
         this.spaceManager.assertAgentControl(space.id)
         const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const liveTerm = this.requireTerminalTab(liveRecord.tabId)
+        const live = this.resolvePaneTerminal(liveRecord.tabId, params.paneIndex)
+        this.assertTerminalSessionOpen(live.term, liveRecord.tabId, liveRecord.label)
 
         return this.withActivity(space.id, 'exec_command', `${liveRecord.label} · ${preview}`, async () => {
-            const channel = this.createTerminalChannel(liveRecord.tabId, liveTerm)
+            const channel = this.createTerminalChannel(liveRecord.tabId, live.term, live.paneIndex)
             return this.commandRunner.execCommand(channel, {
                 command: params.command,
                 mode: params.mode,
+                onTimeout: params.onTimeout,
                 timeoutMs: params.timeoutMs,
                 idleMs: params.idleMs,
                 maxChars: params.maxChars,
@@ -861,26 +1193,14 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         tab: string
         text?: string
         pressEnter?: boolean
-        signal?: 'SIGINT' | 'EOF' | 'ESC'
+        signal?: InputSignal
+        paneIndex?: number
     }): Promise<{ sent: boolean, bytes: number }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const term = this.requireTerminalTab(record.tabId)
+        this.resolvePaneTerminal(record.tabId, params.paneIndex)
 
-        let payload = ''
-        if (params.signal === 'SIGINT') {
-            payload += '\x03'
-        } else if (params.signal === 'EOF') {
-            payload += '\x04'
-        } else if (params.signal === 'ESC') {
-            payload += '\x1b'
-        }
-        if (params.text) {
-            payload += params.text
-        }
-        if (params.pressEnter) {
-            payload += '\r'
-        }
+        const payload = buildInputPayload(params)
         if (!payload) {
             throw new SpaceError('INVALID_PARAMS', 'send_input requires at least one of text, pressEnter, or signal')
         }
@@ -891,10 +1211,10 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         await this.ensureApproved(space, record.label, 'send_input', summary, payload)
         this.spaceManager.assertAgentControl(space.id)
         const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const liveTerm = this.requireTerminalTab(liveRecord.tabId)
+        const live = this.resolvePaneTerminal(liveRecord.tabId, params.paneIndex)
 
         return this.withActivity(space.id, 'send_input', this.t('bridge.actSendInput', { label: liveRecord.label }), async () => {
-            liveTerm.sendInput(payload)
+            live.term.sendInput(payload)
             return { sent: true, bytes: Buffer.byteLength(payload, 'utf8') }
         })
     }
@@ -905,10 +1225,11 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         tail?: number
         offset?: number
         limit?: number
+        paneIndex?: number
     }): Promise<BufferReadResult> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const term = this.requireTerminalTab(record.tabId)
+        const { term } = this.resolvePaneTerminal(record.tabId, params.paneIndex)
 
         const xterm = (term.frontend as { xterm?: { buffer?: { active?: any } } } | undefined)?.xterm
         const activeBuf = xterm?.buffer?.active
@@ -948,6 +1269,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         idleMs?: number
         maxChars?: number
         rawOutput?: boolean
+        paneIndex?: number
     }): Promise<{
         output: string
         matched: boolean
@@ -957,59 +1279,284 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const term = this.requireTerminalTab(record.tabId)
+        const resolved = this.resolvePaneTerminal(record.tabId, params.paneIndex)
 
         return this.withActivity(space.id, 'wait_for_output', this.t('bridge.actWaitOutput', { label: record.label }), async () => {
-            const channel = this.createTerminalChannel(record.tabId, term)
+            const channel = this.createTerminalChannel(record.tabId, resolved.term, resolved.paneIndex)
             return this.commandRunner.waitForOutput(channel, params)
         })
     }
 
-    async sftpList (params: { spaceId: string, tab: string, path: string }): Promise<{ path: string, entries: SftpEntry[] }> {
+    async getCommandStatus (params: {
+        spaceId: string
+        tab?: string
+        paneIndex?: number
+    }): Promise<{ running: boolean, commands: RunningCommandInfo[] }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        if (params.tab) {
+            const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+            if (params.paneIndex !== undefined) {
+                const active = this.commandRunner.getActiveCommand(record.tabId, params.paneIndex)
+                const commands = active ? [{ ...active, label: record.label }] : []
+                return { running: commands.length > 0, commands }
+            }
+            const commands = this.commandRunner
+                .listActiveCommands(new Set([record.tabId]))
+                .map(cmd => ({ ...cmd, label: record.label }))
+            return { running: commands.length > 0, commands }
+        }
+        const tabsInSpace = this.spaceManager.getTabsInSpace(space.id)
+        const labelByTabId = new Map(tabsInSpace.map(t => [t.tabId, t.label]))
+        const commands = this.commandRunner
+            .listActiveCommands(new Set(labelByTabId.keys()))
+            .filter(cmd => params.paneIndex === undefined || cmd.paneIndex === params.paneIndex)
+            .map(cmd => ({ ...cmd, label: labelByTabId.get(cmd.tabId) }))
+        return { running: commands.length > 0, commands }
+    }
+
+    async abortCommand (params: {
+        spaceId: string
+        tab: string
+        paneIndex?: number
+    }): Promise<{ aborted: boolean, wasRunning: boolean, signalSent: boolean, tabId: string, label: string, paneIndex: number }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const sftp = await this.requireSftpSession(record.tabId)
+        const resolved = this.resolvePaneTerminal(record.tabId, params.paneIndex)
+
+        const result = this.commandRunner.abortCommand(
+            record.tabId,
+            () => {
+                if (!resolved.term.session || resolved.term.session.open === false) {
+                    return false
+                }
+                try {
+                    resolved.term.sendInput('\x03')
+                    return true
+                } catch {
+                    return false
+                }
+            },
+            resolved.paneIndex,
+        )
+        return {
+            ...result,
+            tabId: record.tabId,
+            label: record.label,
+            paneIndex: resolved.paneIndex,
+        }
+    }
+
+    async reconnectSession (params: {
+        spaceId: string
+        tab: string
+        paneIndex?: number
+        waitReadyMs?: number
+    }): Promise<{ reconnected: boolean, tab: TabSnapshot }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const resolved = this.resolvePaneTerminal(record.tabId, params.paneIndex)
+        const connectable = resolved.term as ConnectableTabLike
+        if (typeof connectable.reconnect !== 'function' && typeof connectable.initializeSession !== 'function') {
+            throw new SpaceError('RECONNECT_UNSUPPORTED', `Tab '${record.label}' does not support session reconnection`, {
+                tabId: record.tabId,
+            })
+        }
+
+        await this.ensureApproved(
+            space,
+            record.label,
+            'session_reconnect',
+            `Reconnect ${record.label}`,
+            `Reconnect terminal session in tab '${record.label}'`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+
+        return this.withActivity(space.id, 'session_reconnect', this.t('bridge.actReconnect', { label: liveRecord.label }), async () => {
+            const live = this.resolvePaneTerminal(liveRecord.tabId, params.paneIndex)
+            const liveConnectable = live.term as ConnectableTabLike
+            this.commandRunner.cancelPane(liveRecord.tabId, live.paneIndex, 'Session reconnecting')
+            this.sftpTransfers.cancelForTab(liveRecord.tabId)
+            if (this.isSshTerminal(live.term) && live.term.sshSession) {
+                this.invalidateSftpSession(live.term.sshSession)
+            }
+            if (typeof liveConnectable.reconnect === 'function') {
+                await this.runInZoneAsync(() => liveConnectable.reconnect!())
+            } else {
+                await this.runInZoneAsync(() => liveConnectable.initializeSession!())
+            }
+            const waitMs = Math.min(30_000, Math.max(0, Math.floor(params.waitReadyMs ?? 5_000)))
+            if (waitMs > 0) {
+                await this.waitForSpecificTerminalReady(live.term, waitMs)
+            }
+            const reconnected = Boolean(live.term.session?.open)
+            return { reconnected, tab: this.buildSingleTabSnapshot(liveRecord) }
+        })
+    }
+
+    async submitKeyboardInteractive (params: {
+        spaceId: string
+        tab: string
+        responses?: string[]
+        reject?: boolean
+        paneIndex?: number
+    }): Promise<{ submitted: boolean, rejected: boolean, responseCount: number }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const resolved = this.resolvePaneTerminal(record.tabId, params.paneIndex)
+        if (!this.isSshTerminal(resolved.term)) {
+            throw new SpaceError('TAB_NOT_SSH', `Tab '${record.label}' is not an SSH tab`, { tabId: record.tabId })
+        }
+        const prompt = resolved.term.activeKIPrompt
+        if (!prompt) {
+            throw new SpaceError('KI_PROMPT_NONE', `No active SSH keyboard-interactive prompt on tab '${record.label}'`, {
+                tabId: record.tabId,
+            })
+        }
+
+        const reject = Boolean(params.reject)
+        const responses = params.responses ?? []
+        if (!reject && responses.length !== prompt.prompts.length) {
+            throw new SpaceError(
+                'INVALID_PARAMS',
+                `Expected ${prompt.prompts.length} response(s) for active prompt, got ${responses.length}`,
+                { expected: prompt.prompts.length, actual: responses.length },
+            )
+        }
+
+        const promptLabels = prompt.prompts.map(item => item.prompt).join(', ')
+        const approvalDetail = reject
+            ? `Reject SSH prompt(s): ${promptLabels}`
+            : `Submit ${responses.length} redacted response(s) for: ${promptLabels}`
+        await this.ensureApproved(
+            space,
+            record.label,
+            'ssh_keyboard_interactive',
+            reject ? `Reject SSH auth on ${record.label}` : `Respond to SSH auth on ${record.label}`,
+            approvalDetail,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+
+        return this.withActivity(space.id, 'ssh_keyboard_interactive', this.t('bridge.actKiAuth', { label: liveRecord.label }), async () => {
+            const live = this.resolvePaneTerminal(liveRecord.tabId, params.paneIndex)
+            if (!this.isSshTerminal(live.term)) {
+                throw new SpaceError('TAB_NOT_SSH', `Tab '${liveRecord.label}' is not an SSH tab`, { tabId: liveRecord.tabId })
+            }
+            const liveSsh = live.term
+            const activePrompt = liveSsh.activeKIPrompt
+            if (!activePrompt || activePrompt !== prompt) {
+                throw new SpaceError('KI_PROMPT_NONE', `SSH keyboard-interactive prompt on '${liveRecord.label}' changed or is no longer active`)
+            }
+            if (!reject && responses.length !== activePrompt.prompts.length) {
+                throw new SpaceError(
+                    'INVALID_PARAMS',
+                    `Expected ${activePrompt.prompts.length} response(s) for active prompt, got ${responses.length}`,
+                    { expected: activePrompt.prompts.length, actual: responses.length },
+                )
+            }
+            this.runInZone(() => {
+                if (reject) {
+                    activePrompt.reject()
+                } else {
+                    for (let i = 0; i < responses.length; i++) {
+                        activePrompt.responses[i] = responses[i]
+                    }
+                    activePrompt.respond()
+                }
+                liveSsh.activeKIPrompt = null
+            })
+            return { submitted: !reject, rejected: reject, responseCount: reject ? 0 : responses.length }
+        })
+    }
+
+    async getSessionEnvironment (params: {
+        spaceId: string
+        tab: string
+        paneIndex?: number
+    }): Promise<{ environment: SessionEnvironmentInfo }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const { top, term, paneIndex } = this.resolvePaneTerminal(record.tabId, params.paneIndex)
+        const ssh = this.isSshTerminal(term) ? term : null
+        const profile = term.profile as PartialProfile<Profile> | undefined
+        const opts = (profile?.options ?? {}) as Record<string, unknown>
+
+        const cwd = term.session && typeof term.session.getWorkingDirectory === 'function'
+            ? await term.session.getWorkingDirectory().catch(() => null)
+            : null
+        const proc = typeof top.getCurrentProcess === 'function'
+            ? await top.getCurrentProcess().catch(() => null)
+            : null
+
+        const forwardedPorts = (ssh?.sshSession?.forwardedPorts ?? []).map(fw => ({
+            type: String(fw.type ?? ''),
+            host: String(fw.host ?? ''),
+            port: Number(fw.port ?? 0),
+            targetAddress: String(fw.targetAddress ?? ''),
+            targetPort: Number(fw.targetPort ?? 0),
+            description: String(fw.description ?? ''),
+        }))
+
+        const kiInfo = extractKiPromptInfo(ssh)
+        const connectable = term as ConnectableTabLike
+        return {
+            environment: {
+                tabId: record.tabId,
+                label: record.label,
+                paneIndex,
+                kind: classifyTerminalKind(term, Boolean(ssh)),
+                title: term.customTitle || term.title || top.title || record.label,
+                profileId: profile?.id ?? null,
+                profileName: profile?.name ?? null,
+                profileType: profile?.type ?? null,
+                cwd,
+                processName: proc?.name ?? null,
+                cols: Number.isFinite(term.size?.columns) ? term.size.columns : null,
+                rows: Number.isFinite(term.size?.rows) ? term.size.rows : null,
+                alternateScreen: Boolean(term.alternateScreenActive),
+                terminalReady: Boolean(term.session?.open && term.frontendIsReady),
+                isSessionClosed: this.isTerminalSessionClosed(term),
+                canReconnect: canTabReconnect(connectable),
+                reconnectOffered: Boolean(connectable.reconnectOffered),
+                sshConnected: Boolean(ssh?.sshSession?.open),
+                sshHost: typeof opts.host === 'string' ? opts.host : null,
+                sshPort: typeof opts.port === 'number' ? opts.port : null,
+                sshUser: typeof opts.user === 'string' ? opts.user : null,
+                forwardedPorts,
+                keyboardInteractivePending: Boolean(kiInfo),
+                keyboardInteractivePrompts: kiInfo,
+            },
+        }
+    }
+
+    async sftpList (params: { spaceId: string, tab: string, path: string, paneIndex?: number }): Promise<{ path: string, entries: SftpEntry[] }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const acquire = this.createSftpAcquirer(record.tabId, params.paneIndex)
 
         return this.withActivity(space.id, 'sftp_list', this.t('bridge.actSftpList', { path: params.path }), async () => {
             try {
-                const raw = await sftp.readdir(params.path)
-                const entries: SftpEntry[] = raw.map(item => ({
-                    name: item.name,
-                    fullPath: item.fullPath,
-                    isDirectory: Boolean(item.isDirectory),
-                    isSymlink: Boolean(item.isSymlink),
-                    size: Number(item.size ?? 0),
-                    mode: Number(item.mode ?? 0),
-                    modified: item.modified instanceof Date ? item.modified.toISOString() : null,
-                }))
+                const raw = await withSftpAutoRecovery(acquire, sftp => sftp.readdir(params.path))
+                const entries: SftpEntry[] = raw.map(item => mapSftpEntry(item))
                 return { path: params.path, entries }
             } catch (err) {
-                throw new SpaceError('SFTP_FAILED', `sftp_list failed for '${params.path}': ${(err as Error).message}`)
+                throw wrapSftpError('sftp_list', params.path, err)
             }
         })
     }
 
-    async sftpStat (params: { spaceId: string, tab: string, path: string }): Promise<{ entry: SftpEntry }> {
+    async sftpStat (params: { spaceId: string, tab: string, path: string, paneIndex?: number }): Promise<{ entry: SftpEntry }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const sftp = await this.requireSftpSession(record.tabId)
+        const acquire = this.createSftpAcquirer(record.tabId, params.paneIndex)
 
         return this.withActivity(space.id, 'sftp_stat', this.t('bridge.actSftpStat', { path: params.path }), async () => {
             try {
-                const item = await sftp.stat(params.path)
-                return {
-                    entry: {
-                        name: item.name,
-                        fullPath: item.fullPath,
-                        isDirectory: Boolean(item.isDirectory),
-                        isSymlink: Boolean(item.isSymlink),
-                        size: Number(item.size ?? 0),
-                        mode: Number(item.mode ?? 0),
-                        modified: item.modified instanceof Date ? item.modified.toISOString() : null,
-                    },
-                }
+                const item = await withSftpAutoRecovery(acquire, sftp => sftp.stat(params.path))
+                return { entry: mapSftpEntry(item) }
             } catch (err) {
-                throw new SpaceError('SFTP_FAILED', `sftp_stat failed for '${params.path}': ${(err as Error).message}`)
+                throw wrapSftpError('sftp_stat', params.path, err)
             }
         })
     }
@@ -1020,16 +1567,17 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         path: string
         encoding?: 'utf8' | 'base64'
         maxBytes?: number
+        paneIndex?: number
     }): Promise<{ path: string, encoding: 'utf8' | 'base64', size: number, truncated: boolean, content: string }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const sftp = await this.requireSftpSession(record.tabId)
+        const acquire = this.createSftpAcquirer(record.tabId, params.paneIndex)
         const encoding = params.encoding ?? 'utf8'
-        const maxBytes = Math.min(HARD_SFTP_MAX_BYTES, Math.max(1024, Math.floor(params.maxBytes ?? DEFAULT_SFTP_MAX_BYTES)))
+        const maxBytes = Math.min(HARD_SFTP_READ_MAX_BYTES, Math.max(1024, Math.floor(params.maxBytes ?? DEFAULT_SFTP_READ_MAX_BYTES)))
 
         return this.withActivity(space.id, 'sftp_read', this.t('bridge.actSftpRead', { path: params.path }), async () => {
             try {
-                const { merged, truncated } = await readBoundedSftpBytes(sftp, params.path, maxBytes)
+                const { merged, truncated } = await withSftpAutoRecovery(acquire, sftp => readBoundedSftpBytes(sftp, params.path, maxBytes))
                 return {
                     path: params.path,
                     encoding,
@@ -1038,7 +1586,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                     content: merged.toString(encoding),
                 }
             } catch (err) {
-                throw new SpaceError('SFTP_FAILED', `sftp_read failed for '${params.path}': ${(err as Error).message}`)
+                throw wrapSftpError('sftp_read', params.path, err)
             }
         })
     }
@@ -1049,6 +1597,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         path: string
         content: string
         encoding?: 'utf8' | 'base64'
+        paneIndex?: number
     }): Promise<{ path: string, bytesWritten: number }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
@@ -1064,36 +1613,254 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         )
         this.spaceManager.assertAgentControl(space.id)
         const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
-        const sftp = await this.requireSftpSession(liveRecord.tabId)
+        const acquire = this.createSftpAcquirer(liveRecord.tabId, params.paneIndex)
+
         return this.withActivity(space.id, 'sftp_write', this.t('bridge.actSftpWrite', { path: params.path }), async () => {
             try {
-                let offset = 0
-                const chunkSize = 128 * 1024
-                const transfer = {
-                    read: async (): Promise<Uint8Array> => {
-                        if (offset >= payload.length) {
-                            return new Uint8Array(0)
-                        }
-                        const slice = payload.subarray(offset, Math.min(payload.length, offset + chunkSize))
-                        offset += slice.length
-                        return slice
-                    },
-                    close: (): void => {},
-                    cancel: (): void => {},
-                    setSize: (): void => {},
-                }
-                await sftp.upload(params.path, transfer as any)
+                await withSftpAutoRecovery(acquire, sftp => writeSftpBytes(sftp, params.path, payload))
                 return { path: params.path, bytesWritten: payload.length }
             } catch (err) {
-                throw new SpaceError('SFTP_FAILED', `sftp_write failed for '${params.path}': ${(err as Error).message}`)
+                throw wrapSftpError('sftp_write', params.path, err)
             }
         })
+    }
+
+    async sftpMkdir (params: {
+        spaceId: string
+        tab: string
+        path: string
+        recursive?: boolean
+        paneIndex?: number
+    }): Promise<{ path: string, created: string[] }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const recursive = Boolean(params.recursive)
+
+        await this.ensureApproved(
+            space,
+            record.label,
+            'sftp_mkdir',
+            `SFTP mkdir ${params.path}`,
+            `Create remote directory: ${params.path} (recursive=${recursive})`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const acquire = this.createSftpAcquirer(liveRecord.tabId, params.paneIndex)
+
+        return this.withActivity(space.id, 'sftp_mkdir', this.t('bridge.actSftpMkdir', { path: params.path }), async () => {
+            try {
+                return await withSftpAutoRecovery(acquire, sftp => runSftpMkdir(sftp, params.path, recursive))
+            } catch (err) {
+                throw wrapSftpError('sftp_mkdir', params.path, err)
+            }
+        })
+    }
+
+    async sftpDelete (params: {
+        spaceId: string
+        tab: string
+        path: string
+        recursive?: boolean
+        paneIndex?: number
+    }): Promise<{ path: string, deletedType: 'file' | 'directory', removedCount: number }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const recursive = Boolean(params.recursive)
+
+        await this.ensureApproved(
+            space,
+            record.label,
+            'sftp_delete',
+            `SFTP delete ${params.path}`,
+            `Delete remote path: ${params.path} (recursive=${recursive})`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const acquire = this.createSftpAcquirer(liveRecord.tabId, params.paneIndex)
+
+        return this.withActivity(space.id, 'sftp_delete', this.t('bridge.actSftpDelete', { path: params.path }), async () => {
+            try {
+                return await withSftpAutoRecovery(acquire, sftp => runSftpDelete(sftp, params.path, recursive))
+            } catch (err) {
+                throw wrapSftpError('sftp_delete', params.path, err)
+            }
+        })
+    }
+
+    async sftpRename (params: {
+        spaceId: string
+        tab: string
+        sourcePath: string
+        destPath: string
+        paneIndex?: number
+    }): Promise<{ sourcePath: string, destPath: string }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+
+        await this.ensureApproved(
+            space,
+            record.label,
+            'sftp_rename',
+            `SFTP rename ${params.sourcePath}`,
+            `Move ${params.sourcePath} -> ${params.destPath}`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const acquire = this.createSftpAcquirer(liveRecord.tabId, params.paneIndex)
+
+        return this.withActivity(space.id, 'sftp_rename', this.t('bridge.actSftpRename', { path: params.destPath }), async () => {
+            try {
+                await withSftpAutoRecovery(acquire, sftp => sftp.rename(params.sourcePath, params.destPath))
+                return { sourcePath: params.sourcePath, destPath: params.destPath }
+            } catch (err) {
+                throw wrapSftpError('sftp_rename', params.sourcePath, err)
+            }
+        })
+    }
+
+    async sftpChmod (params: {
+        spaceId: string
+        tab: string
+        path: string
+        mode: string | number
+        paneIndex?: number
+    }): Promise<{ path: string, mode: string }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const parsedMode = parseChmodMode(params.mode)
+        const octalLabel = parsedMode.toString(8).padStart(4, '0')
+
+        await this.ensureApproved(
+            space,
+            record.label,
+            'sftp_chmod',
+            `SFTP chmod ${octalLabel} ${params.path}`,
+            `Set permissions ${octalLabel} on ${params.path}`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const acquire = this.createSftpAcquirer(liveRecord.tabId, params.paneIndex)
+
+        return this.withActivity(space.id, 'sftp_chmod', this.t('bridge.actSftpChmod', { path: params.path }), async () => {
+            try {
+                await withSftpAutoRecovery(acquire, sftp => sftp.chmod(params.path, parsedMode))
+                return { path: params.path, mode: octalLabel }
+            } catch (err) {
+                throw wrapSftpError('sftp_chmod', params.path, err)
+            }
+        })
+    }
+
+    async sftpUpload (params: {
+        spaceId: string
+        tab: string
+        localPath: string
+        remotePath: string
+        sync?: boolean
+        maxBytes?: number
+        paneIndex?: number
+    }): Promise<{ transfer: SftpTransferRecord }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+
+        await this.ensureApproved(
+            space,
+            record.label,
+            'sftp_upload',
+            `SFTP upload ${params.remotePath}`,
+            `Local: ${params.localPath}\nRemote: ${params.remotePath}`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const acquireSftp = this.createSftpAcquirer(liveRecord.tabId, params.paneIndex)
+
+        return this.withActivity(space.id, 'sftp_upload', this.t('bridge.actSftpUpload', { path: params.remotePath }), async () => {
+            try {
+                const transfer = await this.sftpTransfers.startUpload({
+                    spaceId: space.id,
+                    tabId: liveRecord.tabId,
+                    label: liveRecord.label,
+                    localPath: params.localPath,
+                    remotePath: params.remotePath,
+                    sync: params.sync ?? true,
+                    maxBytes: params.maxBytes,
+                    acquireSftp,
+                })
+                return { transfer }
+            } catch (err) {
+                throw wrapSftpError('sftp_upload', params.remotePath, err)
+            }
+        })
+    }
+
+    async sftpDownload (params: {
+        spaceId: string
+        tab: string
+        remotePath: string
+        localPath: string
+        sync?: boolean
+        maxBytes?: number
+        paneIndex?: number
+    }): Promise<{ transfer: SftpTransferRecord }> {
+        const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+
+        await this.ensureApproved(
+            space,
+            record.label,
+            'sftp_download',
+            `SFTP download ${params.remotePath}`,
+            `Remote: ${params.remotePath}\nLocal: ${params.localPath}`,
+        )
+        this.spaceManager.assertAgentControl(space.id)
+        const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const acquireSftp = this.createSftpAcquirer(liveRecord.tabId, params.paneIndex)
+
+        return this.withActivity(space.id, 'sftp_download', this.t('bridge.actSftpDownload', { path: params.remotePath }), async () => {
+            try {
+                const transfer = await this.sftpTransfers.startDownload({
+                    spaceId: space.id,
+                    tabId: liveRecord.tabId,
+                    label: liveRecord.label,
+                    remotePath: params.remotePath,
+                    localPath: params.localPath,
+                    sync: params.sync ?? true,
+                    maxBytes: params.maxBytes,
+                    acquireSftp,
+                })
+                return { transfer }
+            } catch (err) {
+                throw wrapSftpError('sftp_download', params.remotePath, err)
+            }
+        })
+    }
+
+    async sftpTransferStatus (params: { transferId: string }): Promise<{ transfer: SftpTransferRecord }> {
+        const transfer = this.sftpTransfers.getTransfer(params.transferId)
+        if (!transfer) {
+            throw new SpaceError('TRANSFER_NOT_FOUND', `Transfer '${params.transferId}' not found`, { transferId: params.transferId })
+        }
+        return { transfer }
+    }
+
+    async sftpTransferList (params?: { spaceId?: string, status?: SftpTransferState }): Promise<{ transfers: SftpTransferRecord[] }> {
+        return { transfers: this.sftpTransfers.listTransfers(params) }
+    }
+
+    async sftpTransferCancel (params: { transferId: string }): Promise<{ transfer: SftpTransferRecord }> {
+        const existing = this.sftpTransfers.getTransfer(params.transferId)
+        if (!existing) {
+            throw new SpaceError('TRANSFER_NOT_FOUND', `Transfer '${params.transferId}' not found`, { transferId: params.transferId })
+        }
+        this.spaceManager.assertAgentControl(existing.spaceId)
+        return { transfer: this.sftpTransfers.cancelTransfer(params.transferId) }
     }
 
     // ── Internal Helpers ─────────────────────────────────────────────────────
 
     private syncFromConfig (): void {
         const cfg = this.getConfig()
+        this.mcpProtocol.setToolMode(cfg.mcpToolMode)
         const startupSpaces = resolvePersistedUserSpaces(cfg.userSpaces, cfg.persistSpacesOnExit)
         this.spaceManager.loadUserSpaces(startupSpaces)
         if (!cfg.persistSpacesOnExit && cfg.userSpaces.length > 1) {
@@ -1108,6 +1875,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             if (!this.spaceManager.getTab(tabId)) {
                 this.spaceManager.registerTab(tabId, { origin: 'user' })
             }
+            this.attachSessionObserver(tabId, top)
         }
     }
 
@@ -1123,6 +1891,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                 origin: 'agent',
                 label: pending.label,
             })
+            this.attachSessionObserver(tabId, top)
             this.attachUserInputGuard(tabId, top)
             if (pending.prevSpaceId !== pending.spaceId && pending.prevActiveTab && this.app.tabs.includes(pending.prevActiveTab)) {
                 queueMicrotask(() => {
@@ -1137,6 +1906,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         if (!this.spaceManager.getTab(tabId)) {
             this.spaceManager.registerTab(tabId, { origin: 'user' })
         }
+        this.attachSessionObserver(tabId, top)
     }
 
     private handleTabRemoved (tab: BaseTabComponent): void {
@@ -1155,6 +1925,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
     private cleanupTab (tabId: string): void {
         this.commandRunner.cancelTab(tabId, 'Tab closed')
+        this.sftpTransfers.cancelForTab(tabId)
         const sub = this.inputSubsByTabId.get(tabId)
         if (sub) {
             sub.unsubscribe()
@@ -1177,25 +1948,70 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         return tab.topmostParent ?? this.app.getParentTab(tab) ?? tab
     }
 
-    private unwrapTerminalTab (topTab: BaseTabComponent): BaseTerminalTabComponent<any> | null {
-        const candidates: BaseTabComponent[] = []
+    private getPaneTabs (topTab: BaseTabComponent): BaseTabComponent[] {
+        if (topTab instanceof SplitTabComponent) {
+            return topTab.getAllTabs()
+        }
+        return [topTab]
+    }
+
+    private resolveFocusedPaneIndex (topTab: BaseTabComponent, panes: BaseTabComponent[]): number {
         if (topTab instanceof SplitTabComponent) {
             const focused = topTab.getFocusedTab()
-            if (focused) {
-                candidates.push(focused)
-            }
-            candidates.push(...topTab.getAllTabs())
-        } else {
-            candidates.push(topTab)
+            const idx = focused ? panes.indexOf(focused) : -1
+            return idx >= 0 ? idx : 0
         }
+        return 0
+    }
 
-        for (const candidate of candidates) {
-            const maybe = candidate as unknown as Partial<BaseTerminalTabComponent<any>>
-            if (typeof maybe.sendInput === 'function' && maybe.output$ !== undefined) {
-                return candidate as unknown as BaseTerminalTabComponent<any>
+    private unwrapTerminalTab (topTab: BaseTabComponent): BaseTerminalTabComponent<any> | null {
+        const panes = this.getPaneTabs(topTab)
+        const focusedIdx = this.resolveFocusedPaneIndex(topTab, panes)
+        const ordered = panes[focusedIdx] ? [panes[focusedIdx], ...panes.filter((_, i) => i !== focusedIdx)] : panes
+        for (const candidate of ordered) {
+            if (isTerminalTab(candidate)) {
+                return candidate
             }
         }
         return null
+    }
+
+    private resolvePaneTerminal (tabId: string, paneIndex?: number): {
+        top: BaseTabComponent
+        term: BaseTerminalTabComponent<any>
+        paneIndex: number
+    } {
+        const top = this.tabsById.get(tabId)
+        if (!top) {
+            throw new SpaceError('TAB_NOT_FOUND', `Tab '${tabId}' is no longer open`, { tabId })
+        }
+        const panes = this.getPaneTabs(top)
+        if (paneIndex !== undefined) {
+            if (paneIndex < 0 || paneIndex >= panes.length) {
+                throw new SpaceError('PANE_NOT_FOUND', `Pane index ${paneIndex} out of range (0..${Math.max(0, panes.length - 1)})`, {
+                    tabId,
+                    paneIndex,
+                    paneCount: panes.length,
+                })
+            }
+            const target = panes[paneIndex]
+            if (!isTerminalTab(target)) {
+                throw new SpaceError('TAB_NOT_TERMINAL', `Pane ${paneIndex} of tab '${tabId}' is not a terminal`, { tabId, paneIndex })
+            }
+            return { top, term: target, paneIndex }
+        }
+        const focusedIdx = this.resolveFocusedPaneIndex(top, panes)
+        const focusedPane = panes[focusedIdx]
+        if (focusedPane && isTerminalTab(focusedPane)) {
+            return { top, term: focusedPane, paneIndex: focusedIdx }
+        }
+        for (let i = 0; i < panes.length; i++) {
+            const candidate = panes[i]
+            if (isTerminalTab(candidate)) {
+                return { top, term: candidate, paneIndex: i }
+            }
+        }
+        throw new SpaceError('TAB_NOT_TERMINAL', `Tab '${tabId}' is not a terminal tab`, { tabId })
     }
 
     private isSshTerminal (term: BaseTerminalTabComponent<any>): term is SshTabLike {
@@ -1203,47 +2019,71 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         return 'sshSession' in maybe && typeof maybe.openSFTP === 'function'
     }
 
-    private requireTerminalTab (tabId: string): BaseTerminalTabComponent<any> {
-        const top = this.tabsById.get(tabId)
-        if (!top) {
-            throw new SpaceError('TAB_NOT_FOUND', `Tab '${tabId}' is no longer open`, { tabId })
-        }
-        const term = this.unwrapTerminalTab(top)
-        if (!term) {
-            throw new SpaceError('TAB_NOT_TERMINAL', `Tab '${tabId}' is not a terminal tab`, { tabId })
-        }
-        return term
+    private isTerminalSessionClosed (term: BaseTerminalTabComponent<any>): boolean {
+        return checkTerminalSessionClosed(term as unknown as TerminalSessionSnapshotLike, this.closedTerminals.has(term))
     }
 
-    private async requireSftpSession (tabId: string): Promise<SFTPSession> {
-        const term = this.requireTerminalTab(tabId)
-        if (!this.isSshTerminal(term)) {
-            throw new SpaceError('TAB_NOT_SSH', `Tab '${tabId}' is not an SSH tab`, { tabId })
+    private assertTerminalSessionOpen (term: BaseTerminalTabComponent<any>, tabId: string, label: string): void {
+        if (term.session?.open) {
+            return
         }
-        const sshSession = term.sshSession
-        if (!sshSession || !sshSession.open) {
-            throw new SpaceError('SFTP_UNAVAILABLE', `SSH session on tab '${tabId}' is not connected`, { tabId })
+        if (this.isTerminalSessionClosed(term)) {
+            const connectable = term as ConnectableTabLike
+            throw new SpaceError(
+                'SESSION_CLOSED',
+                `Terminal session on tab '${label}' is closed. Call session_reconnect first.`,
+                { tabId, label, canReconnect: canTabReconnect(connectable) },
+            )
         }
+        throw new SpaceError(
+            'TAB_NOT_READY',
+            `Terminal session on tab '${label}' is still initializing. Wait briefly and retry.`,
+            { tabId, label },
+        )
+    }
 
-        let cached = this.sftpCache.get(sshSession)
-        if (!cached) {
-            cached = sshSession.openSFTP().then((sftp: SFTPSession) => {
-                sftp.closed$.subscribe(() => {
-                    this.sftpCache.delete(sshSession)
+    private invalidateSftpSession (sshSession: SshSessionLike): void {
+        this.sftpCache.delete(sshSession)
+        // Clear tabby-ssh's cached russh.SFTP instance so openSFTP() opens a fresh channel.
+        if ('sftp' in sshSession) {
+            sshSession.sftp = undefined
+        }
+    }
+
+    private createSftpAcquirer (tabId: string, paneIndex?: number): (forceFresh: boolean) => Promise<SftpClientLike> {
+        return async (forceFresh: boolean): Promise<SftpClientLike> => {
+            const { term } = this.resolvePaneTerminal(tabId, paneIndex)
+            if (!this.isSshTerminal(term)) {
+                throw new SpaceError('TAB_NOT_SSH', `Tab '${tabId}' is not an SSH tab`, { tabId })
+            }
+            const sshSession = term.sshSession
+            if (!sshSession || !sshSession.open) {
+                throw new SpaceError('SFTP_UNAVAILABLE', `SSH session on tab '${tabId}' is not connected`, { tabId })
+            }
+            if (forceFresh) {
+                this.invalidateSftpSession(sshSession)
+            }
+            let cached = this.sftpCache.get(sshSession)
+            if (!cached) {
+                cached = sshSession.openSFTP().then((sftp: SFTPSession) => {
+                    sftp.closed$.subscribe(() => {
+                        this.invalidateSftpSession(sshSession)
+                    })
+                    return sftp
+                }).catch((err: unknown) => {
+                    this.invalidateSftpSession(sshSession)
+                    throw new SpaceError('SFTP_UNAVAILABLE', `Failed to open SFTP subsystem: ${(err as Error).message}`)
                 })
-                return sftp
-            }).catch((err: unknown) => {
-                this.sftpCache.delete(sshSession)
-                throw new SpaceError('SFTP_UNAVAILABLE', `Failed to open SFTP subsystem: ${(err as Error).message}`)
-            })
-            this.sftpCache.set(sshSession, cached)
+                this.sftpCache.set(sshSession, cached)
+            }
+            return (await cached) as unknown as SftpClientLike
         }
-        return cached
     }
 
-    private createTerminalChannel (tabId: string, term: BaseTerminalTabComponent<any>): TerminalIoChannel {
+    private createTerminalChannel (tabId: string, term: BaseTerminalTabComponent<any>, paneIndex = 0): TerminalIoChannel {
         return {
             tabId,
+            paneIndex,
             sendInput: (data: string) => term.sendInput(data),
             subscribeOutput: (onData: (chunk: string) => void, onComplete?: () => void) => {
                 const sub = term.output$.subscribe({
@@ -1255,74 +2095,177 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         }
     }
 
-    private attachUserInputGuard (tabId: string, topTab: BaseTabComponent): void {
+    private getTabSubscriptionGroup (tabId: string): Subscription {
         let groupSub = this.inputSubsByTabId.get(tabId)
         if (!groupSub) {
             groupSub = new Subscription()
             this.inputSubsByTabId.set(tabId, groupSub)
         }
+        return groupSub
+    }
 
-        const attachTerminal = (candidate: BaseTabComponent): void => {
-            const maybe = candidate as unknown as Partial<BaseTerminalTabComponent<any>>
-            if (typeof maybe.sendInput !== 'function' || maybe.output$ === undefined) {
+    private attachSessionObserver (tabId: string, topTab: BaseTabComponent): void {
+        const groupSub = this.getTabSubscriptionGroup(tabId)
+        const trackPane = (candidate: BaseTabComponent): void => {
+            if (!isTerminalTab(candidate)) {
                 return
             }
-            const term = candidate as unknown as BaseTerminalTabComponent<any>
-            if (this.boundTerminals.has(term)) {
-                return
+            const dispose = bindPaneOwnership(
+                this.sessionPaneOwners,
+                topTab,
+                candidate,
+                pane => trackTerminalSessionClose(pane as unknown as TrackableTerminalLike, this.closedTerminals),
+            )
+            if (dispose) {
+                groupSub.add(dispose)
             }
-            this.boundTerminals.add(term)
-
-            const bindInput = (): void => {
-                if (!term.frontend) {
-                    return
-                }
-                groupSub!.add(
-                    term.input$.subscribe((buf: Buffer) => {
-                        if (!this.getConfig().autoTakeoverOnUserInput) {
-                            return
-                        }
-                        const str = buf.toString('utf8')
-                        if (!str || str === FOCUS_REPORT_IN || str === FOCUS_REPORT_OUT) {
-                            return
-                        }
-                        const tabRecord = this.spaceManager.getTab(tabId)
-                        if (!tabRecord) {
-                            return
-                        }
-                        const space = this.spaceManager.getSpace(tabRecord.spaceId)
-                        if (space && space.kind === 'agent' && space.ownership === 'agent') {
-                            this.takeControlByUser(space.id)
-                        }
-                    }),
-                )
-            }
-
-            if (term.frontendIsReady && term.frontend) {
-                bindInput()
-            } else {
-                const readySub = term.frontendReady$.subscribe(() => {
-                    readySub.unsubscribe()
-                    bindInput()
-                })
-                groupSub!.add(readySub)
+        }
+        const detachPane = (candidate: BaseTabComponent): void => {
+            const entry = this.sessionPaneOwners.get(candidate)
+            if (entry && entry.owner === topTab) {
+                entry.dispose()
             }
         }
 
         if (topTab instanceof SplitTabComponent) {
-            for (const child of topTab.getAllTabs()) {
-                attachTerminal(child)
+            if (!this.trackedSessionSplits.has(topTab)) {
+                this.trackedSessionSplits.add(topTab)
+                const stopObserving = observeSplitTabPanes(
+                    topTab as unknown as SplitTabObservableLike<BaseTabComponent>,
+                    trackPane,
+                    detachPane,
+                )
+                groupSub.add(() => {
+                    this.trackedSessionSplits.delete(topTab)
+                    stopObserving()
+                })
+            } else {
+                for (const child of topTab.getAllTabs()) {
+                    trackPane(child)
+                }
             }
-            groupSub.add(
-                topTab.tabAdded$.subscribe(child => attachTerminal(child)),
+        } else {
+            trackPane(topTab)
+        }
+    }
+
+    private bindSingleTerminalInputGuard (term: BaseTerminalTabComponent<any>, fallbackTabId: string): () => void {
+        const paneSub = new Subscription()
+        const bindInput = (): void => {
+            if (!term.frontend || paneSub.closed) {
+                return
+            }
+            paneSub.add(
+                term.input$.subscribe((buf: Buffer) => {
+                    if (!this.getConfig().autoTakeoverOnUserInput) {
+                        return
+                    }
+                    const str = buf.toString('utf8')
+                    if (!str || str === FOCUS_REPORT_IN || str === FOCUS_REPORT_OUT) {
+                        return
+                    }
+                    const liveTop = this.resolveTopTab(term)
+                    const liveTabId = this.tabIds.get(liveTop) ?? fallbackTabId
+                    const tabRecord = this.spaceManager.getTab(liveTabId)
+                    if (!tabRecord) {
+                        return
+                    }
+                    const space = this.spaceManager.getSpace(tabRecord.spaceId)
+                    if (space && space.kind === 'agent' && space.ownership === 'agent') {
+                        this.takeControlByUser(space.id)
+                    }
+                }),
             )
+        }
+
+        if (term.frontendIsReady && term.frontend) {
+            bindInput()
+        } else {
+            const readySub = term.frontendReady$.subscribe(() => {
+                readySub.unsubscribe()
+                bindInput()
+            })
+            paneSub.add(readySub)
+        }
+        return () => paneSub.unsubscribe()
+    }
+
+    private attachUserInputGuard (tabId: string, topTab: BaseTabComponent): void {
+        const groupSub = this.getTabSubscriptionGroup(tabId)
+        const attachTerminal = (candidate: BaseTabComponent): void => {
+            if (!isTerminalTab(candidate)) {
+                return
+            }
+            const dispose = bindPaneOwnership(
+                this.inputPaneOwners,
+                topTab,
+                candidate,
+                term => this.bindSingleTerminalInputGuard(term, tabId),
+            )
+            if (dispose) {
+                groupSub.add(dispose)
+            }
+        }
+        const detachTerminal = (candidate: BaseTabComponent): void => {
+            const entry = this.inputPaneOwners.get(candidate)
+            if (entry && entry.owner === topTab) {
+                entry.dispose()
+            }
+        }
+
+        if (topTab instanceof SplitTabComponent) {
+            if (!this.boundInputSplits.has(topTab)) {
+                this.boundInputSplits.add(topTab)
+                const stopObserving = observeSplitTabPanes(
+                    topTab as unknown as SplitTabObservableLike<BaseTabComponent>,
+                    attachTerminal,
+                    detachTerminal,
+                )
+                groupSub.add(() => {
+                    this.boundInputSplits.delete(topTab)
+                    stopObserving()
+                })
+            } else {
+                for (const child of topTab.getAllTabs()) {
+                    attachTerminal(child)
+                }
+            }
         } else {
             attachTerminal(topTab)
         }
     }
 
     private async waitForTerminalReady (topTab: BaseTabComponent, waitMs: number): Promise<void> {
-        const deadline = Date.now() + waitMs
+        await this.withBgBootstrap(async () => {
+            const deadline = Date.now() + waitMs
+            while (Date.now() < deadline) {
+                const term = this.unwrapTerminalTab(topTab)
+                if (term?.session?.open && term.frontendIsReady) {
+                    // Wait briefly for the initial shell prompt to render before sentinel commands run.
+                    await delay(300)
+                    return
+                }
+                this.tickUi()
+                await delay(100)
+            }
+        })
+    }
+
+    private async waitForSpecificTerminalReady (term: BaseTerminalTabComponent<any>, waitMs: number): Promise<void> {
+        await this.withBgBootstrap(async () => {
+            const deadline = Date.now() + waitMs
+            while (Date.now() < deadline) {
+                if (term.session?.open && term.frontendIsReady) {
+                    await delay(250)
+                    return
+                }
+                this.tickUi()
+                await delay(100)
+            }
+        })
+    }
+
+    private async withBgBootstrap (fn: () => Promise<void>): Promise<void> {
         const setBgBootstrap = (enabled: boolean): void => {
             if (typeof document === 'undefined') {
                 return
@@ -1341,22 +2284,24 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         this.tickUi()
 
         try {
-            while (Date.now() < deadline) {
-                const term = this.unwrapTerminalTab(topTab)
-                if (term?.session?.open && term.frontendIsReady) {
-                    // Wait briefly for the initial shell prompt to render before sentinel commands run.
-                    await delay(300)
-                    return
-                }
-                this.tickUi()
-                await delay(100)
-            }
+            await fn()
         } finally {
             this.bgBootstrapCount = Math.max(0, this.bgBootstrapCount - 1)
             if (this.bgBootstrapCount === 0) {
                 setBgBootstrap(false)
             }
         }
+    }
+
+    private async resolveQuickConnectProfile (query: string): Promise<PartialProfile<Profile> | null> {
+        const providers = (this.profiles.getProviders?.() ?? []) as unknown as Array<{
+            id?: string
+            quickConnect?: (q: string) => PartialProfile<Profile> | null
+        }>
+        const fallback = typeof this.profiles.quickConnect === 'function'
+            ? (q: string) => this.profiles.quickConnect(q)
+            : null
+        return resolveQuickConnectFromProviders(query, providers, fallback)
     }
 
     private runInZone<T> (fn: () => T): T {
@@ -1436,34 +2381,67 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             .map(record => this.buildSingleTabSnapshot(record))
     }
 
+    private buildPaneSnapshots (tabId: string, topTab: BaseTabComponent): PaneSnapshot[] {
+        const panes = this.getPaneTabs(topTab)
+        const focusedIdx = this.resolveFocusedPaneIndex(topTab, panes)
+        return panes.map((pane, idx) => {
+            const term = isTerminalTab(pane) ? pane : null
+            const ssh = term && this.isSshTerminal(term) ? term : null
+            const connectable = term as ConnectableTabLike | null
+            return {
+                paneIndex: idx,
+                title: pane.customTitle || pane.title || `pane-${idx}`,
+                kind: term ? classifyTerminalKind(term, Boolean(ssh)) : 'other',
+                isFocused: idx === focusedIdx,
+                terminalReady: Boolean(term?.session?.open && term.frontendIsReady),
+                isSessionClosed: Boolean(term && this.isTerminalSessionClosed(term)),
+                canReconnect: Boolean(connectable && canTabReconnect(connectable)),
+                hasSshSession: Boolean(ssh?.sshSession?.open),
+                commandRunning: this.commandRunner.isRunning(tabId, idx),
+            }
+        })
+    }
+
     private buildSingleTabSnapshot (record: ReturnType<SpaceManager['getTabsInSpace']>[number]): TabSnapshot {
         const top = this.tabsById.get(record.tabId)
+        const panes = top ? this.getPaneTabs(top) : []
+        const focusedPaneIndex = top ? this.resolveFocusedPaneIndex(top, panes) : 0
         const term = top ? this.unwrapTerminalTab(top) : null
         const ssh = term && this.isSshTerminal(term) ? term : null
+        const connectable = term as ConnectableTabLike | null
         const profile = term?.profile as PartialProfile<Profile> | undefined
+        const opts = (profile?.options ?? {}) as Record<string, unknown>
+        const kiInfo = extractKiPromptInfo(ssh)
 
-        let kind: TabSnapshot['kind'] = 'other'
-        if (ssh) {
-            kind = 'ssh'
-        } else if (profile?.type === 'local') {
-            kind = 'local'
-        } else if (term) {
-            kind = 'terminal'
-        }
-
-        return {
+        const snapshot: TabSnapshot = {
             tabId: record.tabId,
             label: record.label,
             spaceId: record.spaceId,
             origin: record.origin,
             adopted: Boolean(record.adoptedFromSpaceId),
             title: top?.customTitle || top?.title || record.label,
-            kind,
+            kind: term ? classifyTerminalKind(term, Boolean(ssh)) : 'other',
             isActive: Boolean(top && this.app.activeTab === top),
             profileId: profile?.id ?? null,
             profileName: profile?.name ?? null,
             hasSshSession: Boolean(ssh?.sshSession?.open),
+            paneCount: panes.length,
+            focusedPaneIndex,
+            terminalReady: Boolean(term?.session?.open && term.frontendIsReady),
+            isSessionClosed: Boolean(term && this.isTerminalSessionClosed(term)),
+            canReconnect: Boolean(connectable && canTabReconnect(connectable)),
+            reconnectOffered: Boolean(connectable?.reconnectOffered),
+            keyboardInteractivePending: Boolean(kiInfo),
+            keyboardInteractivePrompts: kiInfo,
+            commandRunning: this.commandRunner.isRunning(record.tabId),
         }
+        if (typeof opts.host === 'string' && opts.host) {
+            snapshot.sshHost = opts.host
+        }
+        if (typeof opts.user === 'string' && opts.user) {
+            snapshot.sshUser = opts.user
+        }
+        return snapshot
     }
 
     private async ensureApproved (
@@ -1502,71 +2480,76 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     }
 }
 
-function decodeSftpWritePayload (content: string, encoding: 'utf8' | 'base64'): Buffer {
-    if (encoding === 'base64') {
-        const cleaned = content.replace(/\s+/g, '')
-        if (!STRICT_BASE64_RE.test(cleaned)) {
-            throw new SpaceError('INVALID_PARAMS', 'Invalid base64 content for sftp_write')
-        }
-        return Buffer.from(cleaned, 'base64')
-    }
-    return Buffer.from(content, 'utf8')
+function isTerminalTab (candidate: BaseTabComponent): candidate is BaseTerminalTabComponent<any> {
+    const maybe = candidate as unknown as Partial<BaseTerminalTabComponent<any>>
+    return typeof maybe.sendInput === 'function' && maybe.output$ !== undefined
 }
 
-async function readBoundedSftpBytes (
-    sftp: SFTPSession,
-    remotePath: string,
-    maxBytes: number,
-): Promise<{ merged: Buffer, truncated: boolean }> {
-    const chunks: Buffer[] = []
-    let total = 0
-    let truncated = false
-
-    if (typeof sftp.open === 'function') {
-        const handle = await sftp.open(remotePath, SFTP_OPEN_READ)
-        try {
-            while (true) {
-                const raw = await handle.read()
-                if (!raw || raw.length === 0) {
-                    break
-                }
-                const buf = Buffer.from(raw)
-                if (total + buf.length > maxBytes) {
-                    chunks.push(buf.subarray(0, maxBytes - total))
-                    truncated = true
-                    break
-                }
-                chunks.push(buf)
-                total += buf.length
-            }
-        } finally {
-            await handle.close().catch(() => {})
-        }
-        return { merged: Buffer.concat(chunks), truncated }
+function classifyTerminalKind (term: BaseTerminalTabComponent<any>, isSsh: boolean): TabSnapshot['kind'] {
+    if (isSsh) {
+        return 'ssh'
     }
+    const profile = term.profile as PartialProfile<Profile> | undefined
+    return profile?.type === 'local' ? 'local' : 'terminal'
+}
 
-    const transfer = {
-        write: async (chunk: Uint8Array): Promise<void> => {
-            if (total >= maxBytes) {
-                truncated = true
-                return
-            }
-            const buf = Buffer.from(chunk)
-            if (total + buf.length > maxBytes) {
-                chunks.push(buf.subarray(0, maxBytes - total))
-                total = maxBytes
-                truncated = true
-            } else {
-                chunks.push(buf)
-                total += buf.length
-            }
-        },
-        close: (): void => {},
-        cancel: (): void => {},
-        setSize: (): void => {},
+function canTabReconnect (term: ConnectableTabLike): boolean {
+    return typeof term.reconnect === 'function' || typeof term.initializeSession === 'function'
+}
+
+function extractKiPromptInfo (ssh: SshTabLike | null): KeyboardInteractivePromptInfo | null {
+    const prompt = ssh?.activeKIPrompt
+    if (!prompt || !Array.isArray(prompt.prompts)) {
+        return null
     }
-    await sftp.download(remotePath, transfer as any)
-    return { merged: Buffer.concat(chunks), truncated }
+    return {
+        name: prompt.name ?? '',
+        instruction: prompt.instruction ?? '',
+        prompts: prompt.prompts.map(item => ({
+            prompt: String(item.prompt ?? ''),
+            echo: Boolean(item.echo),
+        })),
+    }
+}
+
+function buildInputPayload (params: { text?: string, pressEnter?: boolean, signal?: InputSignal }): string {
+    let payload = ''
+    if (params.signal === 'SIGINT') {
+        payload += '\x03'
+    } else if (params.signal === 'EOF') {
+        payload += '\x04'
+    } else if (params.signal === 'ESC') {
+        payload += '\x1b'
+    } else if (params.signal === 'SIGTSTP') {
+        payload += '\x1a'
+    }
+    if (params.text) {
+        payload += params.text
+    }
+    if (params.pressEnter) {
+        payload += '\r'
+    }
+    return payload
+}
+
+function mapSftpEntry (item: {
+    name: string
+    fullPath: string
+    isDirectory: boolean
+    isSymlink: boolean
+    size: number
+    mode: number
+    modified: Date
+}): SftpEntry {
+    return {
+        name: item.name,
+        fullPath: item.fullPath,
+        isDirectory: Boolean(item.isDirectory),
+        isSymlink: Boolean(item.isSymlink),
+        size: Number(item.size ?? 0),
+        mode: Number(item.mode ?? 0),
+        modified: item.modified instanceof Date ? item.modified.toISOString() : null,
+    }
 }
 
 function delay (ms: number): Promise<void> {

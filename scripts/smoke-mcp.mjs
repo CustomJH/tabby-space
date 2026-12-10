@@ -152,15 +152,24 @@ async function main () {
         const init = await client.rpc('initialize', {
             protocolVersion: '2025-06-18',
             capabilities: {},
-            clientInfo: { name: 'tabby-space-smoke', version: '0.1.0' },
+            clientInfo: { name: 'tabby-space-smoke', version: '0.2.0' },
         })
         assert.equal(init.serverInfo.name, 'tabby-space')
         assert.ok(client.getSessionId(), 'Mcp-Session-Id header missing')
         await client.rpc('notifications/initialized', {}, true)
 
         const tools = await client.rpc('tools/list')
-        assert.ok(Array.isArray(tools.tools) && tools.tools.length >= 20)
-        console.log(`[2/7] MCP initialize & tools/list OK (session=${client.getSessionId()}, tools=${tools.tools.length})`)
+        assert.ok(Array.isArray(tools.tools) && tools.tools.length >= 1)
+        const isAdapterMode = tools.tools.length === 1 && tools.tools[0].name === 'tabby_space'
+        if (isAdapterMode) {
+            const help = await client.callTool('tabby_space', { action: 'help', params: {} })
+            assert.equal(help.isError, false)
+            assert.ok(help.data.totalActions >= 41, `Expected >=41 adapter actions, got ${help.data.totalActions}`)
+            console.log(`[2/7] MCP initialize & tools/list OK (session=${client.getSessionId()}, mode=adapter, actions=${help.data.totalActions})`)
+        } else {
+            assert.ok(tools.tools.length >= 41, `Expected >=41 individual tools, got ${tools.tools.length}`)
+            console.log(`[2/7] MCP initialize & tools/list OK (session=${client.getSessionId()}, mode=individual, tools=${tools.tools.length})`)
+        }
 
         await exerciseLiveSpace(client, opts.keep)
         console.log('ALL LIVE MCP CHECKS PASSED')

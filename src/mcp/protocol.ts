@@ -2,12 +2,37 @@ import {
     ApprovalMode,
     BufferReadResult,
     ExecCommandResult,
+    ExecMode,
+    ExecTimeoutAction,
+    InputSignal,
+    McpToolMode,
+    PaneSnapshot,
     ProfileSummary,
+    RunningCommandInfo,
+    SessionEnvironmentInfo,
     SftpEntry,
+    SftpTransferRecord,
+    SftpTransferState,
     SpaceError,
     SpaceRecord,
+    SplitPaneDirection,
     TabSnapshot,
 } from '../types'
+import {
+    classifyToolCategory,
+    MCP_ADAPTER_TOOL_DEFINITION,
+    MCP_TOOL_CATEGORIES,
+    MCP_TOOL_DEFINITIONS,
+    McpToolDefinition,
+    UNIFIED_ADAPTER_TOOL_NAME,
+} from './toolDefinitions'
+
+export {
+    MCP_ADAPTER_TOOL_DEFINITION,
+    MCP_TOOL_DEFINITIONS,
+    McpToolDefinition,
+    UNIFIED_ADAPTER_TOOL_NAME,
+}
 
 export const SUPPORTED_PROTOCOL_VERSIONS = [
     '2025-06-18',
@@ -31,12 +56,6 @@ export interface JsonRpcResponse {
         message: string
         data?: unknown
     }
-}
-
-export interface McpToolDefinition {
-    name: string
-    description: string
-    inputSchema: Record<string, unknown>
 }
 
 export interface McpToolBackend {
@@ -63,6 +82,13 @@ export interface McpToolBackend {
     }>
 
     listProfiles (params?: { query?: string, type?: string }): Promise<{ profiles: ProfileSummary[] }>
+    quickConnect (params: {
+        spaceId: string
+        query: string
+        label?: string
+        waitReadyMs?: number
+    }): Promise<{ tab: TabSnapshot }>
+
     listTabs (params?: { spaceId?: string, includeUserSpaces?: boolean }): Promise<{ tabs: TabSnapshot[] }>
     openTab (params: {
         spaceId: string
@@ -74,12 +100,26 @@ export interface McpToolBackend {
     adoptTab (params: { spaceId: string, tabId: string, label?: string }): Promise<{ tab: TabSnapshot }>
     releaseTab (params: { spaceId: string, tab: string }): Promise<{ tab: TabSnapshot }>
     closeTab (params: { spaceId: string, tab: string }): Promise<{ closed: boolean, tabId: string, label: string }>
+    selectTab (params: { spaceId: string, tab: string, focusWindow?: boolean }): Promise<{ tab: TabSnapshot, windowFocused: boolean }>
+    duplicateTab (params: { spaceId: string, tab: string, label?: string, waitReadyMs?: number }): Promise<{ tab: TabSnapshot }>
+    renameTab (params: { spaceId: string, tab: string, title?: string, label?: string }): Promise<{ tab: TabSnapshot }>
+    splitTab (params: {
+        spaceId: string
+        tab: string
+        direction?: SplitPaneDirection
+        paneIndex?: number
+        waitReadyMs?: number
+    }): Promise<{ tab: TabSnapshot, panes: PaneSnapshot[], newPaneIndex: number }>
+    listPanes (params: { spaceId: string, tab: string }): Promise<{ tabId: string, label: string, panes: PaneSnapshot[] }>
+    focusPane (params: { spaceId: string, tab: string, paneIndex: number }): Promise<{ tabId: string, label: string, focusedPaneIndex: number, panes: PaneSnapshot[] }>
 
     execCommand (params: {
         spaceId: string
         tab: string
         command: string
-        mode?: 'sentinel' | 'raw'
+        mode?: ExecMode
+        onTimeout?: ExecTimeoutAction
+        paneIndex?: number
         timeoutMs?: number
         idleMs?: number
         maxChars?: number
@@ -90,7 +130,8 @@ export interface McpToolBackend {
         tab: string
         text?: string
         pressEnter?: boolean
-        signal?: 'SIGINT' | 'EOF' | 'ESC'
+        signal?: InputSignal
+        paneIndex?: number
     }): Promise<{ sent: boolean, bytes: number }>
     readBuffer (params: {
         spaceId: string
@@ -98,6 +139,7 @@ export interface McpToolBackend {
         tail?: number
         offset?: number
         limit?: number
+        paneIndex?: number
     }): Promise<BufferReadResult>
     waitForOutput (params: {
         spaceId: string
@@ -107,6 +149,7 @@ export interface McpToolBackend {
         idleMs?: number
         maxChars?: number
         rawOutput?: boolean
+        paneIndex?: number
     }): Promise<{
         output: string
         matched: boolean
@@ -114,15 +157,44 @@ export interface McpToolBackend {
         truncated: boolean
         durationMs: number
     }>
+    getCommandStatus (params: {
+        spaceId: string
+        tab?: string
+        paneIndex?: number
+    }): Promise<{ running: boolean, commands: RunningCommandInfo[] }>
+    abortCommand (params: {
+        spaceId: string
+        tab: string
+        paneIndex?: number
+    }): Promise<{ aborted: boolean, wasRunning: boolean, signalSent: boolean, tabId: string, label: string, paneIndex: number }>
+    reconnectSession (params: {
+        spaceId: string
+        tab: string
+        paneIndex?: number
+        waitReadyMs?: number
+    }): Promise<{ reconnected: boolean, tab: TabSnapshot }>
+    submitKeyboardInteractive (params: {
+        spaceId: string
+        tab: string
+        responses?: string[]
+        reject?: boolean
+        paneIndex?: number
+    }): Promise<{ submitted: boolean, rejected: boolean, responseCount: number }>
+    getSessionEnvironment (params: {
+        spaceId: string
+        tab: string
+        paneIndex?: number
+    }): Promise<{ environment: SessionEnvironmentInfo }>
 
-    sftpList (params: { spaceId: string, tab: string, path: string }): Promise<{ path: string, entries: SftpEntry[] }>
-    sftpStat (params: { spaceId: string, tab: string, path: string }): Promise<{ entry: SftpEntry }>
+    sftpList (params: { spaceId: string, tab: string, path: string, paneIndex?: number }): Promise<{ path: string, entries: SftpEntry[] }>
+    sftpStat (params: { spaceId: string, tab: string, path: string, paneIndex?: number }): Promise<{ entry: SftpEntry }>
     sftpRead (params: {
         spaceId: string
         tab: string
         path: string
         encoding?: 'utf8' | 'base64'
         maxBytes?: number
+        paneIndex?: number
     }): Promise<{ path: string, encoding: 'utf8' | 'base64', size: number, truncated: boolean, content: string }>
     sftpWrite (params: {
         spaceId: string
@@ -130,307 +202,72 @@ export interface McpToolBackend {
         path: string
         content: string
         encoding?: 'utf8' | 'base64'
+        paneIndex?: number
     }): Promise<{ path: string, bytesWritten: number }>
+    sftpMkdir (params: { spaceId: string, tab: string, path: string, recursive?: boolean, paneIndex?: number }): Promise<{ path: string, created: string[] }>
+    sftpDelete (params: { spaceId: string, tab: string, path: string, recursive?: boolean, paneIndex?: number }): Promise<{ path: string, deletedType: 'file' | 'directory', removedCount: number }>
+    sftpRename (params: { spaceId: string, tab: string, sourcePath: string, destPath: string, paneIndex?: number }): Promise<{ sourcePath: string, destPath: string }>
+    sftpChmod (params: { spaceId: string, tab: string, path: string, mode: string | number, paneIndex?: number }): Promise<{ path: string, mode: string }>
+    sftpUpload (params: {
+        spaceId: string
+        tab: string
+        localPath: string
+        remotePath: string
+        sync?: boolean
+        maxBytes?: number
+        paneIndex?: number
+    }): Promise<{ transfer: SftpTransferRecord }>
+    sftpDownload (params: {
+        spaceId: string
+        tab: string
+        remotePath: string
+        localPath: string
+        sync?: boolean
+        maxBytes?: number
+        paneIndex?: number
+    }): Promise<{ transfer: SftpTransferRecord }>
+    sftpTransferStatus (params: { transferId: string }): Promise<{ transfer: SftpTransferRecord }>
+    sftpTransferList (params?: { spaceId?: string, status?: SftpTransferState }): Promise<{ transfers: SftpTransferRecord[] }>
+    sftpTransferCancel (params: { transferId: string }): Promise<{ transfer: SftpTransferRecord }>
 }
 
-export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
-    {
-        name: 'space_list',
-        description: 'List all Tabby spaces (user spaces and agent spaces), their ownership state, live activity, approval mode, and tab counts.',
-        inputSchema: {
-            type: 'object',
-            properties: {},
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'space_create',
-        description: 'Create a dedicated Agent Space for a goal, or resume an existing agent space by spaceId or name. Tabs opened in this space do not steal user focus.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                name: { type: 'string', description: 'Short descriptive goal name for the agent space (required when creating a new space).' },
-                spaceId: { type: 'string', description: 'Existing agent spaceId to resume.' },
-                color: { type: 'string', description: 'Optional hex accent color (e.g. #a78bfa).' },
-                approvalMode: { type: 'string', enum: ['auto', 'approve'], description: 'Optional per-space approval override.' },
-            },
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'space_select',
-        description: 'Switch the visible Tabby window to a specific spaceId. Avoid calling this during background agent work unless the user asked to see the space.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Target space ID.' },
-            },
-            required: ['spaceId'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'space_hand_off',
-        description: 'Delegate control of an Agent Space to the user for manual steps (SSH 2FA, password, sudo, interactive prompt). Stop operating until the user confirms and you call space_take_over.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                reason: { type: 'string', description: 'Clear instruction shown to the user inside Tabby.' },
-            },
-            required: ['spaceId', 'reason'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'space_take_over',
-        description: 'Resume or claim agent control of an Agent Space after a user hand-off or after a previous space_finish kept tabs.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-            },
-            required: ['spaceId'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'space_finish',
-        description: 'Close an Agent Space and its agent-created tabs. Pass keep labels/IDs to leave selected tabs for the user. User-origin tabs are never closed.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID to finish.' },
-                keep: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: 'Optional list of tab labels (e.g. ["t1"]) or tabIds to keep open for the user.',
-                },
-            },
-            required: ['spaceId'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'profile_list',
-        description: 'List saved Tabby local shell and SSH profiles (metadata only; passwords and private keys are never returned).',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                query: { type: 'string', description: 'Optional case-insensitive filter on name, host, or group.' },
-                type: { type: 'string', description: 'Optional profile type filter (e.g. ssh, local).' },
-            },
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'tab_list',
-        description: 'List tabs inside a specific spaceId, or across spaces when includeUserSpaces is true (read-only metadata for user spaces).',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Filter tabs to this space ID.' },
-                includeUserSpaces: { type: 'boolean', description: 'Include read-only summary of user-space tabs (default false).' },
-            },
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'tab_open',
-        description: 'Open a new local or saved SSH terminal tab inside an Agent Space without stealing focus from the user.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Target Agent Space ID.' },
-                profileId: { type: 'string', description: 'Exact Tabby profile ID from profile_list.' },
-                profileName: { type: 'string', description: 'Profile name (exact or substring match) when profileId is omitted.' },
-                label: { type: 'string', description: 'Optional custom tab label (default auto-assigned t1, t2, ...).' },
-                waitReadyMs: { type: 'number', description: 'Optional ms to wait for terminal session initialization (default 2500).' },
-            },
-            required: ['spaceId'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'tab_adopt',
-        description: 'Adopt an existing Tabby tab (such as a user-opened SSH session) into an Agent Space so the agent can operate on it.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Target Agent Space ID.' },
-                tabId: { type: 'string', description: 'Tab ID obtained from tab_list(includeUserSpaces=true).' },
-                label: { type: 'string', description: 'Optional label inside the agent space.' },
-            },
-            required: ['spaceId', 'tabId'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'tab_release',
-        description: 'Release an adopted tab from an Agent Space back to its original user space.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'Tab label (e.g. t1) or tabId.' },
-            },
-            required: ['spaceId', 'tab'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'tab_close',
-        description: 'Close an agent-origin tab inside an Agent Space. Refuses to close user-origin tabs.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'Tab label (e.g. t1) or tabId.' },
-            },
-            required: ['spaceId', 'tab'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'exec_command',
-        description: 'Execute a command inside an Agent Space terminal tab and wait for completion. Default mode="sentinel" captures exact exitCode on POSIX shells (sh/bash/zsh); use mode="raw" for fish, PowerShell, or non-POSIX devices.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'Tab label (e.g. t1) or tabId.' },
-                command: { type: 'string', description: 'Shell command to execute.' },
-                mode: { type: 'string', enum: ['sentinel', 'raw'], description: 'Completion detection mode (default sentinel).' },
-                timeoutMs: { type: 'number', description: 'Hard timeout in ms (default 30000).' },
-                idleMs: { type: 'number', description: 'Idle wait in ms for raw mode (default 1200).' },
-                maxChars: { type: 'number', description: 'Max returned characters (default 32000).' },
-                rawOutput: { type: 'boolean', description: 'Keep raw ANSI escape codes (default false).' },
-            },
-            required: ['spaceId', 'tab', 'command'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'send_input',
-        description: 'Send raw text, Enter, or control signals (SIGINT/EOF/ESC) to an Agent Space terminal tab for interactive prompts or aborting commands.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'Tab label (e.g. t1) or tabId.' },
-                text: { type: 'string', description: 'Raw text to write to the terminal.' },
-                pressEnter: { type: 'boolean', description: 'Append carriage return after text.' },
-                signal: { type: 'string', enum: ['SIGINT', 'EOF', 'ESC'], description: 'Optional control character to send.' },
-            },
-            required: ['spaceId', 'tab'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'read_buffer',
-        description: 'Read terminal scrollback/viewport lines from an Agent Space tab without running a command.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'Tab label (e.g. t1) or tabId.' },
-                tail: { type: 'number', description: 'Return the last N lines (default 120 when offset is omitted).' },
-                offset: { type: 'number', description: '0-based starting line index for pagination.' },
-                limit: { type: 'number', description: 'Max lines to return from offset (default 120).' },
-            },
-            required: ['spaceId', 'tab'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'wait_for_output',
-        description: 'Wait for new output in an Agent Space terminal tab until a regex pattern matches or the stream becomes idle.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'Tab label (e.g. t1) or tabId.' },
-                pattern: { type: 'string', description: 'Optional JavaScript regex pattern to match.' },
-                timeoutMs: { type: 'number', description: 'Hard timeout in ms (default 10000).' },
-                idleMs: { type: 'number', description: 'Idle completion window in ms when pattern is omitted (default 800).' },
-                maxChars: { type: 'number', description: 'Max returned characters (default 32000).' },
-                rawOutput: { type: 'boolean', description: 'Keep raw ANSI escape codes (default false).' },
-            },
-            required: ['spaceId', 'tab'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'sftp_list',
-        description: 'List directory entries over SFTP using an active SSH tab inside an Agent Space.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'SSH tab label or tabId.' },
-                path: { type: 'string', description: 'Remote directory path (e.g. /etc/nginx).' },
-            },
-            required: ['spaceId', 'tab', 'path'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'sftp_stat',
-        description: 'Inspect metadata (size, mode, directory/symlink flags, modified time) of a remote path via SFTP.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'SSH tab label or tabId.' },
-                path: { type: 'string', description: 'Remote path.' },
-            },
-            required: ['spaceId', 'tab', 'path'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'sftp_read',
-        description: 'Read a remote file via SFTP on an active SSH tab inside an Agent Space.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'SSH tab label or tabId.' },
-                path: { type: 'string', description: 'Remote file path.' },
-                encoding: { type: 'string', enum: ['utf8', 'base64'], description: 'Output encoding (default utf8).' },
-                maxBytes: { type: 'number', description: 'Maximum bytes to read (default 262144, max 4194304).' },
-            },
-            required: ['spaceId', 'tab', 'path'],
-            additionalProperties: false,
-        },
-    },
-    {
-        name: 'sftp_write',
-        description: 'Write a remote file via SFTP on an active SSH tab inside an Agent Space. Subject to the approval policy when approval mode is "approve".',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                spaceId: { type: 'string', description: 'Agent space ID.' },
-                tab: { type: 'string', description: 'SSH tab label or tabId.' },
-                path: { type: 'string', description: 'Remote file path.' },
-                content: { type: 'string', description: 'File contents encoded as utf8 or base64.' },
-                encoding: { type: 'string', enum: ['utf8', 'base64'], description: 'Input encoding (default utf8).' },
-            },
-            required: ['spaceId', 'tab', 'path', 'content'],
-            additionalProperties: false,
-        },
-    },
-]
+const EXEC_MODES = ['sentinel', 'raw', 'powershell', 'cmd'] as const
+const TIMEOUT_ACTIONS = ['keep', 'abort'] as const
+const INPUT_SIGNALS = ['SIGINT', 'EOF', 'ESC', 'SIGTSTP'] as const
+const SPLIT_DIRECTIONS = ['right', 'bottom', 'left', 'top'] as const
+const TRANSFER_STATES = ['running', 'completed', 'failed', 'cancelled'] as const
+
+export interface McpProtocolOptions {
+    toolMode?: McpToolMode
+}
+
+export interface McpRequestContext {
+    toolMode?: McpToolMode
+}
 
 export class McpProtocolHandler {
     private readonly serverInfo = {
         name: 'tabby-space',
-        version: '0.1.0',
+        version: '0.2.0',
+    }
+    private toolMode: McpToolMode
+
+    constructor (
+        private readonly backend: McpToolBackend,
+        options?: McpProtocolOptions,
+    ) {
+        this.toolMode = options?.toolMode === 'individual' ? 'individual' : 'adapter'
     }
 
-    constructor (private readonly backend: McpToolBackend) {}
+    getToolMode (): McpToolMode {
+        return this.toolMode
+    }
 
-    async handleRequest (message: unknown): Promise<JsonRpcResponse | null> {
+    setToolMode (mode: McpToolMode): void {
+        this.toolMode = mode === 'individual' ? 'individual' : 'adapter'
+    }
+
+    async handleRequest (message: unknown, context?: McpRequestContext): Promise<JsonRpcResponse | null> {
         if (!message || typeof message !== 'object' || Array.isArray(message)) {
             return {
                 jsonrpc: '2.0',
@@ -463,7 +300,8 @@ export class McpProtocolHandler {
         }
 
         try {
-            const result = await this.dispatchMethod(req.method, req.params ?? {})
+            const effectiveMode = context?.toolMode ?? this.toolMode
+            const result = await this.dispatchMethod(req.method, req.params ?? {}, effectiveMode)
             return { jsonrpc: '2.0', id, result }
         } catch (err) {
             if (err instanceof RpcProtocolError) {
@@ -482,30 +320,45 @@ export class McpProtocolHandler {
         }
     }
 
-    private async dispatchMethod (method: string, params: Record<string, unknown>): Promise<unknown> {
+    private async dispatchMethod (
+        method: string,
+        params: Record<string, unknown>,
+        toolMode: McpToolMode,
+    ): Promise<unknown> {
         switch (method) {
             case 'initialize': {
                 const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : ''
                 const protocolVersion = (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
                     ? requested
                     : SUPPORTED_PROTOCOL_VERSIONS[0]
+                const instructions = toolMode === 'adapter'
+                    ? [
+                        'tabby-space isolates AI terminal work into dedicated Agent Spaces separate from user spaces.',
+                        'Call the single `tabby_space` adapter tool with `{ action, params }` (workflow: space_create -> tab_open or quick_connect -> exec_command / tab_split / sftp_* -> space_finish).',
+                        'Call `{ action: "help", params: { action?: "<name>", category?: "space"|"profile"|"tab"|"terminal"|"sftp" } }` for full parameter schemas.',
+                    ].join(' ')
+                    : [
+                        'tabby-space isolates AI terminal work into dedicated Agent Spaces separate from user spaces.',
+                        'Workflow: call space_create -> tab_open or quick_connect (or tab_adopt with user consent) -> exec_command / tab_split / sftp_* -> space_finish.',
+                        'Use command_status and command_abort to monitor or stop commands, session_reconnect for dropped SSH tabs, ssh_keyboard_interactive for MFA prompts, and space_hand_off / space_take_over for manual user steps.',
+                    ].join(' ')
                 return {
                     protocolVersion,
                     capabilities: {
-                        tools: { listChanged: false },
+                        tools: { listChanged: true },
                     },
                     serverInfo: this.serverInfo,
-                    instructions: [
-                        'tabby-space isolates AI terminal work into dedicated Agent Spaces separate from user spaces.',
-                        'Workflow: call space_create -> tab_open (or tab_adopt with user consent) -> exec_command / sftp_* -> space_finish.',
-                        'If manual input (2FA, password, sudo) is needed, call space_hand_off and stop until the user confirms, then call space_take_over.',
-                    ].join(' '),
+                    instructions,
                 }
             }
             case 'ping':
                 return {}
             case 'tools/list':
-                return { tools: MCP_TOOL_DEFINITIONS }
+                return {
+                    tools: toolMode === 'adapter'
+                        ? [MCP_ADAPTER_TOOL_DEFINITION]
+                        : MCP_TOOL_DEFINITIONS,
+                }
             case 'tools/call':
                 return this.handleToolCall(params)
             case 'resources/list':
@@ -532,7 +385,9 @@ export class McpProtocolHandler {
         }
 
         try {
-            const data = await this.invokeTool(name, args)
+            const data = name === UNIFIED_ADAPTER_TOOL_NAME
+                ? await this.invokeAdapterTool(args)
+                : await this.invokeTool(name, args)
             return {
                 content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
                 structuredContent: data,
@@ -552,7 +407,46 @@ export class McpProtocolHandler {
         }
     }
 
+    private async invokeAdapterTool (args: Record<string, unknown>): Promise<unknown> {
+        const action = reqString(args, 'action').trim()
+        const forwarded = extractAdapterParams(args)
+        if (action === 'help') {
+            return describeAdapterActions(forwarded)
+        }
+        if (action === UNIFIED_ADAPTER_TOOL_NAME) {
+            throw new SpaceError('INVALID_PARAMS', `Nested '${UNIFIED_ADAPTER_TOOL_NAME}' action is not allowed`, { action })
+        }
+        try {
+            return await this.invokeTool(action, forwarded)
+        } catch (err) {
+            if (err instanceof RpcProtocolError && err.rpcCode === -32602) {
+                throw new SpaceError(
+                    'INVALID_PARAMS',
+                    `Unknown ${UNIFIED_ADAPTER_TOOL_NAME} action '${action}'. Call action="help" to inspect valid actions.`,
+                    { action },
+                )
+            }
+            throw err
+        }
+    }
+
     private async invokeTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+        if (name.startsWith('space_') || name === 'profile_list' || name === 'quick_connect') {
+            return this.invokeSpaceOrProfileTool(name, args)
+        }
+        if (name.startsWith('tab_') || name.startsWith('pane_')) {
+            return this.invokeTabOrPaneTool(name, args)
+        }
+        if (name.startsWith('sftp_transfer_') || name === 'sftp_upload' || name === 'sftp_download') {
+            return this.invokeSftpTransferTool(name, args)
+        }
+        if (name.startsWith('sftp_')) {
+            return this.invokeSftpFileTool(name, args)
+        }
+        return this.invokeTerminalTool(name, args)
+    }
+
+    private async invokeSpaceOrProfileTool (name: string, args: Record<string, unknown>): Promise<unknown> {
         switch (name) {
             case 'space_list':
                 return this.backend.listSpaces()
@@ -582,6 +476,20 @@ export class McpProtocolHandler {
                     query: optString(args, 'query'),
                     type: optString(args, 'type'),
                 })
+            case 'quick_connect':
+                return this.backend.quickConnect({
+                    spaceId: reqString(args, 'spaceId'),
+                    query: reqString(args, 'query'),
+                    label: optString(args, 'label'),
+                    waitReadyMs: optNumber(args, 'waitReadyMs'),
+                })
+            default:
+                throw new RpcProtocolError(-32602, `Unknown tool: ${name}`, { tool: name })
+        }
+    }
+
+    private async invokeTabOrPaneTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+        switch (name) {
             case 'tab_list':
                 return this.backend.listTabs({
                     spaceId: optString(args, 'spaceId'),
@@ -611,12 +519,60 @@ export class McpProtocolHandler {
                     spaceId: reqString(args, 'spaceId'),
                     tab: reqString(args, 'tab'),
                 })
+            case 'tab_select':
+                return this.backend.selectTab({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    focusWindow: optBoolean(args, 'focusWindow'),
+                })
+            case 'tab_duplicate':
+                return this.backend.duplicateTab({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    label: optString(args, 'label'),
+                    waitReadyMs: optNumber(args, 'waitReadyMs'),
+                })
+            case 'tab_rename':
+                return this.backend.renameTab({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    title: optString(args, 'title'),
+                    label: optString(args, 'label'),
+                })
+            case 'tab_split':
+                return this.backend.splitTab({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    direction: optEnum(args, 'direction', SPLIT_DIRECTIONS),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
+                    waitReadyMs: optNumber(args, 'waitReadyMs'),
+                })
+            case 'pane_list':
+                return this.backend.listPanes({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                })
+            case 'pane_focus':
+                return this.backend.focusPane({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    paneIndex: reqNonNegInt(args, 'paneIndex'),
+                })
+            default:
+                throw new RpcProtocolError(-32602, `Unknown tool: ${name}`, { tool: name })
+        }
+    }
+
+    private async invokeTerminalTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+        switch (name) {
             case 'exec_command':
                 return this.backend.execCommand({
                     spaceId: reqString(args, 'spaceId'),
                     tab: reqString(args, 'tab'),
                     command: reqString(args, 'command'),
-                    mode: optEnum(args, 'mode', ['sentinel', 'raw']),
+                    mode: optEnum(args, 'mode', EXEC_MODES),
+                    onTimeout: optEnum(args, 'onTimeout', TIMEOUT_ACTIONS),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
                     timeoutMs: optNumber(args, 'timeoutMs'),
                     idleMs: optNumber(args, 'idleMs'),
                     maxChars: optNumber(args, 'maxChars'),
@@ -628,7 +584,8 @@ export class McpProtocolHandler {
                     tab: reqString(args, 'tab'),
                     text: optString(args, 'text'),
                     pressEnter: optBoolean(args, 'pressEnter'),
-                    signal: optEnum(args, 'signal', ['SIGINT', 'EOF', 'ESC']),
+                    signal: optEnum(args, 'signal', INPUT_SIGNALS),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
                 })
             case 'read_buffer':
                 return this.backend.readBuffer({
@@ -637,6 +594,7 @@ export class McpProtocolHandler {
                     tail: optNumber(args, 'tail'),
                     offset: optNumber(args, 'offset'),
                     limit: optNumber(args, 'limit'),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
                 })
             case 'wait_for_output':
                 return this.backend.waitForOutput({
@@ -647,35 +605,110 @@ export class McpProtocolHandler {
                     idleMs: optNumber(args, 'idleMs'),
                     maxChars: optNumber(args, 'maxChars'),
                     rawOutput: optBoolean(args, 'rawOutput'),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
                 })
+            case 'command_status':
+                return this.backend.getCommandStatus({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: optString(args, 'tab'),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
+                })
+            case 'command_abort':
+                return this.backend.abortCommand({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
+                })
+            case 'session_reconnect':
+                return this.backend.reconnectSession({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
+                    waitReadyMs: optNumber(args, 'waitReadyMs'),
+                })
+            case 'ssh_keyboard_interactive':
+                return this.backend.submitKeyboardInteractive({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    responses: optStringArray(args, 'responses'),
+                    reject: optBoolean(args, 'reject'),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
+                })
+            case 'session_environment':
+                return this.backend.getSessionEnvironment({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
+                })
+            default:
+                throw new RpcProtocolError(-32602, `Unknown tool: ${name}`, { tool: name })
+        }
+    }
+
+    private async invokeSftpFileTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+        switch (name) {
             case 'sftp_list':
-                return this.backend.sftpList({
-                    spaceId: reqString(args, 'spaceId'),
-                    tab: reqString(args, 'tab'),
-                    path: reqString(args, 'path'),
-                })
+                return this.backend.sftpList({ ...sftpBase(args), path: reqString(args, 'path') })
             case 'sftp_stat':
-                return this.backend.sftpStat({
-                    spaceId: reqString(args, 'spaceId'),
-                    tab: reqString(args, 'tab'),
-                    path: reqString(args, 'path'),
-                })
+                return this.backend.sftpStat({ ...sftpBase(args), path: reqString(args, 'path') })
             case 'sftp_read':
                 return this.backend.sftpRead({
-                    spaceId: reqString(args, 'spaceId'),
-                    tab: reqString(args, 'tab'),
+                    ...sftpBase(args),
                     path: reqString(args, 'path'),
                     encoding: optEnum(args, 'encoding', ['utf8', 'base64']),
                     maxBytes: optNumber(args, 'maxBytes'),
                 })
             case 'sftp_write':
                 return this.backend.sftpWrite({
-                    spaceId: reqString(args, 'spaceId'),
-                    tab: reqString(args, 'tab'),
+                    ...sftpBase(args),
                     path: reqString(args, 'path'),
                     content: reqString(args, 'content', true),
                     encoding: optEnum(args, 'encoding', ['utf8', 'base64']),
                 })
+            case 'sftp_mkdir':
+                return this.backend.sftpMkdir({ ...sftpBase(args), path: reqString(args, 'path'), recursive: optBoolean(args, 'recursive') })
+            case 'sftp_delete':
+                return this.backend.sftpDelete({ ...sftpBase(args), path: reqString(args, 'path'), recursive: optBoolean(args, 'recursive') })
+            case 'sftp_rename':
+                return this.backend.sftpRename({ ...sftpBase(args), sourcePath: reqString(args, 'sourcePath'), destPath: reqString(args, 'destPath') })
+            case 'sftp_chmod':
+                return this.backend.sftpChmod({ ...sftpBase(args), path: reqString(args, 'path'), mode: reqString(args, 'mode') })
+            default:
+                throw new RpcProtocolError(-32602, `Unknown tool: ${name}`, { tool: name })
+        }
+    }
+
+    private async invokeSftpTransferTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+        switch (name) {
+            case 'sftp_upload':
+                return this.backend.sftpUpload({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    localPath: reqString(args, 'localPath'),
+                    remotePath: reqString(args, 'remotePath'),
+                    sync: optBoolean(args, 'sync'),
+                    maxBytes: optNumber(args, 'maxBytes'),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
+                })
+            case 'sftp_download':
+                return this.backend.sftpDownload({
+                    spaceId: reqString(args, 'spaceId'),
+                    tab: reqString(args, 'tab'),
+                    remotePath: reqString(args, 'remotePath'),
+                    localPath: reqString(args, 'localPath'),
+                    sync: optBoolean(args, 'sync'),
+                    maxBytes: optNumber(args, 'maxBytes'),
+                    paneIndex: optNonNegInt(args, 'paneIndex'),
+                })
+            case 'sftp_transfer_status':
+                return this.backend.sftpTransferStatus({ transferId: reqString(args, 'transferId') })
+            case 'sftp_transfer_list':
+                return this.backend.sftpTransferList({
+                    spaceId: optString(args, 'spaceId'),
+                    status: optEnum(args, 'status', TRANSFER_STATES),
+                })
+            case 'sftp_transfer_cancel':
+                return this.backend.sftpTransferCancel({ transferId: reqString(args, 'transferId') })
             default:
                 throw new RpcProtocolError(-32602, `Unknown tool: ${name}`, { tool: name })
         }
@@ -686,6 +719,62 @@ class RpcProtocolError extends Error {
     constructor (readonly rpcCode: number, message: string, readonly data?: unknown) {
         super(message)
         this.name = 'RpcProtocolError'
+    }
+}
+
+function extractAdapterParams (args: Record<string, unknown>): Record<string, unknown> {
+    const flat: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(args)) {
+        if (key !== 'action' && key !== 'params') {
+            flat[key] = value
+        }
+    }
+    if (args.params !== undefined && args.params !== null) {
+        if (typeof args.params !== 'object' || Array.isArray(args.params)) {
+            throw new SpaceError('INVALID_PARAMS', "Parameter 'params' must be a JSON object", { key: 'params' })
+        }
+        return { ...flat, ...(args.params as Record<string, unknown>) }
+    }
+    return flat
+}
+
+function describeAdapterActions (params: Record<string, unknown>): unknown {
+    const actionFilter = optString(params, 'action')?.trim()
+    if (actionFilter) {
+        const match = MCP_TOOL_DEFINITIONS.find(def => def.name === actionFilter)
+        if (!match) {
+            throw new SpaceError('INVALID_PARAMS', `Unknown action '${actionFilter}'`, { action: actionFilter })
+        }
+        return {
+            tool: UNIFIED_ADAPTER_TOOL_NAME,
+            action: match.name,
+            category: classifyToolCategory(match.name),
+            description: match.description,
+            inputSchema: match.inputSchema,
+        }
+    }
+    const categoryFilter = optEnum(params, 'category', MCP_TOOL_CATEGORIES)
+    const filtered = categoryFilter
+        ? MCP_TOOL_DEFINITIONS.filter(def => classifyToolCategory(def.name) === categoryFilter)
+        : MCP_TOOL_DEFINITIONS
+    return {
+        tool: UNIFIED_ADAPTER_TOOL_NAME,
+        category: categoryFilter ?? 'all',
+        totalActions: filtered.length,
+        actions: filtered.map(def => ({
+            action: def.name,
+            category: classifyToolCategory(def.name),
+            description: def.description,
+            inputSchema: def.inputSchema,
+        })),
+    }
+}
+
+function sftpBase (args: Record<string, unknown>): { spaceId: string, tab: string, paneIndex: number | undefined } {
+    return {
+        spaceId: reqString(args, 'spaceId'),
+        tab: reqString(args, 'tab'),
+        paneIndex: optNonNegInt(args, 'paneIndex'),
     }
 }
 
@@ -715,6 +804,25 @@ function optNumber (args: Record<string, unknown>, key: string): number | undefi
     }
     if (typeof val !== 'number' || !Number.isFinite(val)) {
         throw new SpaceError('INVALID_PARAMS', `Parameter '${key}' must be a finite number`, { key })
+    }
+    return val
+}
+
+function reqNonNegInt (args: Record<string, unknown>, key: string): number {
+    const val = args[key]
+    if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) {
+        throw new SpaceError('INVALID_PARAMS', `Parameter '${key}' must be a non-negative integer`, { key })
+    }
+    return val
+}
+
+function optNonNegInt (args: Record<string, unknown>, key: string): number | undefined {
+    const val = args[key]
+    if (val === undefined || val === null) {
+        return undefined
+    }
+    if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) {
+        throw new SpaceError('INVALID_PARAMS', `Parameter '${key}' must be a non-negative integer`, { key })
     }
     return val
 }

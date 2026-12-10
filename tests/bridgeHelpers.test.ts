@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+    bindPaneOwnership,
+    isTerminalSessionClosed,
+    observeSplitTabPanes,
+    PaneOwnershipEntry,
+    parseQuickConnectQuery,
+    QuickConnectProviderLike,
+    resolveQuickConnectFromProviders,
+    TerminalSessionLike,
+    TrackableTerminalLike,
+    trackTerminalSessionClose,
+} from '../src/core/bridgeHelpers'
+
+class MiniSubject<T> {
+    private readonly listeners = new Set<(value: T) => void>()
+
+    subscribe (observer: (value: T) => void): { unsubscribe (): void } {
+        this.listeners.add(observer)
+        return {
+            unsubscribe: () => {
+                this.listeners.delete(observer)
+            },
+        }
+    }
+
+    next (value: T): void {
+        for (const fn of Array.from(this.listeners)) {
+            fn(value)
+        }
+    }
+
+    get subscriberCount (): number {
+        return this.listeners.size
+    }
+}
+
+test('isTerminalSessionClosed and trackTerminalSessionClose distinguish connecting/MFA states from real disconnects', () => {
+    const closedTerminals = new WeakSet<object>()
+    const sessionChanged = new MiniSubject<TerminalSessionLike | null>()
+    const term: TrackableTerminalLike = {
+        session: null,
+        reconnectOffered: false,
+        spinnerActive: true,
+        activeKIPrompt: null,
+        sessionChanged$: sessionChanged,
+    }
+    const dispose = trackTerminalSessionClose(term, closedTerminals)
+
+    // Initial SSH handshake (frontendIsReady=true, session=null, spinnerActive=true) must NOT be closed.
+    assert.equal(isTerminalSessionClosed(term, closedTerminals.has(term)), false)
+
+    // Keyboard-interactive MFA prompt pauses spinner while session is still null -> still NOT closed.
+    term.spinnerActive = false
+    term.activeKIPrompt = { prompts: [{ prompt: 'OTP:' }] }
+    assert.equal(isTerminalSessionClosed(term, closedTerminals.has(term)), false)
+
+    // Session establishes.
+    const s1Closed = new MiniSubject<void>()
+    const s1Destroyed = new MiniSubject<void>()
+    const s1: TerminalSessionLike = { open: true, closed$: s1Closed, destroyed$: s1Destroyed }
+    term.activeKIPrompt = null
+    term.session = s1
+    sessionChanged.next(s1)
+    assert.equal(isTerminalSessionClosed(term, closedTerminals.has(term)), false)
+    assert.equal(s1Closed.subscriberCount, 1)
+
+    // Session drops and onSessionDestroyed sets term.session = null.
+    s1.open = false
+    s1Closed.next()
+    s1Destroyed.next()
+    term.session = null
+    sessionChanged.next(null)
+    assert.equal(closedTerminals.has(term), true)
+    assert.equal(isTerminalSessionClosed(term, closedTerminals.has(term)), true)
+    assert.equal(s1Closed.subscriberCount, 0)
+
+    // Reconnect attaches a fresh open session and clears the closed history.
+    const s2Closed = new MiniSubject<void>()
+    const s2: TerminalSessionLike = { open: true, closed$: s2Closed }
+    term.session = s2
+    sessionChanged.next(s2)
+    assert.equal(closedTerminals.has(term), false)
+    assert.equal(isTerminalSessionClosed(term, closedTerminals.has(term)), false)
+
+    // Teardown releases all active subscriptions cleanly.
+    dispose()
+    assert.equal(sessionChanged.subscriberCount, 0)
+    assert.equal(s2Closed.subscriberCount, 0)
+
+    // Attaching to a tab that already has an open session still tracks its eventual closure.
+    const alreadyClosed = new WeakSet<object>()
+    const existingClosed = new MiniSubject<void>()
+    const existingTerm: TrackableTerminalLike = {
+        session: { open: true, closed$: existingClosed },
+    }
+    const disposeExisting = trackTerminalSessionClose(existingTerm, alreadyClosed)
+    existingClosed.next()
+    existingTerm.session = null
+    assert.equal(isTerminalSessionClosed(existingTerm, alreadyClosed.has(existingTerm)), true)
+    disposeExisting()
+
+    // Explicit reconnectOffered marks closed when no active spinner or KI prompt is running.
+    assert.equal(isTerminalSessionClosed({ session: null, reconnectOffered: true }, false), true)
+})
+
+test('resolveQuickConnectFromProviders routes ssh://, telnet://, socket://, and unknown URI schemes safely', async () => {
+    const calls: Array<{ provider: string, query: string }> = []
+
+    const sshProvider: QuickConnectProviderLike<{ type: string, options: Record<string, unknown> }> = {
+        id: 'ssh',
+        quickConnect: (q: string) => {
+            calls.push({ provider: 'ssh', query: q })
+            // Mirrors Tabby SSHProfilesService.quickConnect: parses any string and returns NaN port on missing IPv6 port.
+            let user: string | undefined
+            let host = q
+            let port = 22
+            if (host.includes('@')) {
+                const idx = host.lastIndexOf('@')
+                user = host.slice(0, idx)
+                host = host.slice(idx + 1)
+            }
+            if (host.includes('[')) {
+                port = parseInt(host.split(']')[1].substring(1), 10)
+                host = host.split(']')[0].substring(1)
+            } else if (host.includes(':')) {
+                const [h, p] = host.split(':')
+                host = h
+                port = parseInt(p, 10)
+            }
+            return { type: 'ssh', options: { host, user, port } }
+        },
+    }
+
+    const telnetProvider: QuickConnectProviderLike<{ type: string, options: Record<string, unknown> }> = {
+        id: 'telnet',
+        quickConnect: (q: string) => {
+            calls.push({ provider: 'telnet', query: q })
+            if (!q.startsWith('telnet://') && !q.startsWith('socket://')) {
+                return null
+            }
+            const rest = q.replace(/^(?:telnet|socket):\/\//, '')
+            const [host, portStr] = rest.split(':')
+            return { type: 'telnet', options: { host, port: Number(portStr || 23), protocol: q.startsWith('socket://') ? 'socket' : 'telnet' } }
+        },
+    }
+
+    const providers = [sshProvider, telnetProvider]
+    let fallbackCalled = 0
+    const fallback = async (q: string) => {
+        fallbackCalled++
+        return { type: 'fallback', options: { q } }
+    }
+
+    // 1) ssh:// strips scheme and routes strictly to ssh provider (and repairs IPv6 NaN port).
+    const sshUri = await resolveQuickConnectFromProviders('SSH://ops@10.0.0.5:2222/', providers, fallback)
+    assert.deepEqual(sshUri, { type: 'ssh', options: { host: '10.0.0.5', user: 'ops', port: 2222 } })
+
+    const ipv6 = await resolveQuickConnectFromProviders('ssh://ops@[::1]', providers, fallback)
+    assert.deepEqual(ipv6, { type: 'ssh', options: { host: '::1', user: 'ops', port: 22 } })
+
+    // 2) Empty scheme targets are rejected cleanly.
+    assert.equal(parseQuickConnectQuery('ssh://'), null)
+    assert.equal(parseQuickConnectQuery('telnet:///'), null)
+    assert.equal(await resolveQuickConnectFromProviders('ssh://', providers, fallback), null)
+
+    // 3) telnet:// and socket:// preserve scheme and NEVER route into SSHProfilesService or fallback.
+    calls.length = 0
+    const telnetRes = await resolveQuickConnectFromProviders('TELNET://10.0.0.8:23', providers, fallback)
+    assert.deepEqual(telnetRes, { type: 'telnet', options: { host: '10.0.0.8', port: 23, protocol: 'telnet' } })
+    assert.equal(calls.some(c => c.provider === 'ssh'), false)
+
+    calls.length = 0
+    const socketRes = await resolveQuickConnectFromProviders('socket://10.0.0.9:9000', providers, fallback)
+    assert.deepEqual(socketRes, { type: 'telnet', options: { host: '10.0.0.9', port: 9000, protocol: 'socket' } })
+    assert.equal(calls.some(c => c.provider === 'ssh'), false)
+
+    // 4) Unknown URI scheme returns null without invoking SSH or catch-all fallback.
+    calls.length = 0
+    const unknownRes = await resolveQuickConnectFromProviders('ftp://files.example:21', providers, fallback)
+    assert.equal(unknownRes, null)
+    assert.equal(calls.some(c => c.provider === 'ssh'), false)
+    assert.equal(fallbackCalled, 0)
+
+    // 5) Schemeless query falls back cleanly when no direct provider matches.
+    const noMatchFallback = await resolveQuickConnectFromProviders('custom-target', [telnetProvider], fallback)
+    assert.deepEqual(noMatchFallback, { type: 'fallback', options: { q: 'custom-target' } })
+    assert.equal(fallbackCalled, 1)
+})
+
+test('observeSplitTabPanes binds child panes recovered asynchronously on initialized$, tabAdded$, and tabAdopted$', () => {
+    const tabAdded = new MiniSubject<TrackableTerminalLike>()
+    const tabAdopted = new MiniSubject<TrackableTerminalLike>()
+    const initialized = new MiniSubject<void>()
+    const panes: TrackableTerminalLike[] = []
+    const seen: TrackableTerminalLike[] = []
+    const closedTerminals = new WeakSet<object>()
+    const sessionCleanups: Array<() => void> = []
+
+    const splitTab = {
+        getAllTabs: () => panes,
+        tabAdded$: tabAdded,
+        tabAdopted$: tabAdopted,
+        initialized$: initialized,
+    }
+
+    const disposeSplit = observeSplitTabPanes(splitTab, (pane) => {
+        if (!seen.includes(pane)) {
+            seen.push(pane)
+            sessionCleanups.push(trackTerminalSessionClose(pane, closedTerminals))
+        }
+    })
+
+    // Immediately after tab_duplicate / recovery, root has 0 children.
+    assert.equal(seen.length, 0)
+
+    // Async recoverContainer populates panes and emits initialized$ (never tabAdded$).
+    const closed$ = new MiniSubject<void>()
+    const recoveredPane: TrackableTerminalLike = { session: { open: true, closed$ } }
+    panes.push(recoveredPane)
+    initialized.next()
+    assert.deepEqual(seen, [recoveredPane])
+
+    // Session closure on the recovered pane is tracked accurately.
+    closed$.next()
+    recoveredPane.session = null
+    assert.equal(isTerminalSessionClosed(recoveredPane, closedTerminals.has(recoveredPane)), true)
+
+    // Subsequent live split via tabAdded$ and dragged tab via tabAdopted$ are also observed.
+    const splitPane: TrackableTerminalLike = { session: { open: true } }
+    panes.push(splitPane)
+    tabAdded.next(splitPane)
+
+    const adoptedPane: TrackableTerminalLike = { session: { open: true } }
+    panes.push(adoptedPane)
+    tabAdopted.next(adoptedPane)
+    assert.deepEqual(seen, [recoveredPane, splitPane, adoptedPane])
+
+    disposeSplit()
+    for (const fn of sessionCleanups) {
+        fn()
+    }
+    assert.equal(tabAdded.subscriberCount, 0)
+    assert.equal(tabAdopted.subscriberCount, 0)
+    assert.equal(initialized.subscriberCount, 0)
+})
+
+test('bindPaneOwnership and observeSplitTabPanes re-bind cleanly when a pane migrates across SplitTabComponents', () => {
+    const owners = new WeakMap<object, PaneOwnershipEntry<object>>()
+    const closedTerminals = new WeakSet<object>()
+
+    const splitA = {
+        panes: [] as TrackableTerminalLike[],
+        getAllTabs () { return this.panes },
+        tabAdded$: new MiniSubject<TrackableTerminalLike>(),
+        tabAdopted$: new MiniSubject<TrackableTerminalLike>(),
+        tabRemoved$: new MiniSubject<TrackableTerminalLike>(),
+        initialized$: new MiniSubject<void>(),
+    }
+    const splitB = {
+        panes: [] as TrackableTerminalLike[],
+        getAllTabs () { return this.panes },
+        tabAdded$: new MiniSubject<TrackableTerminalLike>(),
+        tabAdopted$: new MiniSubject<TrackableTerminalLike>(),
+        tabRemoved$: new MiniSubject<TrackableTerminalLike>(),
+        initialized$: new MiniSubject<void>(),
+    }
+
+    const sessionClosed$ = new MiniSubject<void>()
+    const pane1: TrackableTerminalLike = { session: { open: true, closed$: sessionClosed$ } }
+    splitA.panes.push(pane1)
+
+    const cleanupsA: Array<() => void> = []
+    const stopA = observeSplitTabPanes(
+        splitA,
+        (pane) => {
+            const dispose = bindPaneOwnership(owners, splitA, pane, p => trackTerminalSessionClose(p, closedTerminals))
+            if (dispose) {
+                cleanupsA.push(dispose)
+            }
+        },
+        (pane) => {
+            const entry = owners.get(pane)
+            if (entry?.owner === splitA) {
+                entry.dispose()
+            }
+        },
+    )
+
+    const cleanupsB: Array<() => void> = []
+    const stopB = observeSplitTabPanes(
+        splitB,
+        (pane) => {
+            const dispose = bindPaneOwnership(owners, splitB, pane, p => trackTerminalSessionClose(p, closedTerminals))
+            if (dispose) {
+                cleanupsB.push(dispose)
+            }
+        },
+        (pane) => {
+            const entry = owners.get(pane)
+            if (entry?.owner === splitB) {
+                entry.dispose()
+            }
+        },
+    )
+
+    // Initially owned by splitA with 1 active closed$ subscription.
+    assert.equal(owners.get(pane1)?.owner, splitA)
+    assert.equal(sessionClosed$.subscriberCount, 1)
+
+    // Case 1: Single-pane drag destroys splitA first, then splitB emits tabAdopted$(pane1).
+    stopA()
+    for (const fn of cleanupsA) {
+        fn()
+    }
+    assert.equal(owners.has(pane1), false)
+    assert.equal(sessionClosed$.subscriberCount, 0)
+
+    splitB.panes.push(pane1)
+    splitB.tabAdopted$.next(pane1)
+    assert.equal(owners.get(pane1)?.owner, splitB)
+    assert.equal(sessionClosed$.subscriberCount, 1)
+
+    // Case 2: Multi-pane drag emits tabRemoved$ on splitB, then re-attaches cleanly to splitC (even in reverse order).
+    const splitC = {
+        panes: [] as TrackableTerminalLike[],
+        getAllTabs () { return this.panes },
+        tabAdded$: new MiniSubject<TrackableTerminalLike>(),
+        tabAdopted$: new MiniSubject<TrackableTerminalLike>(),
+        tabRemoved$: new MiniSubject<TrackableTerminalLike>(),
+    }
+    const cleanupsC: Array<() => void> = []
+    const stopC = observeSplitTabPanes(splitC, (pane) => {
+        const dispose = bindPaneOwnership(owners, splitC, pane, p => trackTerminalSessionClose(p, closedTerminals))
+        if (dispose) {
+            cleanupsC.push(dispose)
+        }
+    })
+
+    // Add to splitC BEFORE splitB emits tabRemoved$: ownership transfers cleanly without leaving splitB dangling.
+    splitC.panes.push(pane1)
+    splitC.tabAdded$.next(pane1)
+    assert.equal(owners.get(pane1)?.owner, splitC)
+    assert.equal(sessionClosed$.subscriberCount, 1)
+
+    // Late tabRemoved$ on splitB must NOT clobber splitC's active binding.
+    splitB.tabRemoved$.next(pane1)
+    assert.equal(owners.get(pane1)?.owner, splitC)
+    assert.equal(sessionClosed$.subscriberCount, 1)
+
+    // Session drop while owned by splitC is detected accurately.
+    sessionClosed$.next()
+    pane1.session = null
+    assert.equal(isTerminalSessionClosed(pane1, closedTerminals.has(pane1)), true)
+
+    stopB()
+    for (const fn of cleanupsB) {
+        fn()
+    }
+    stopC()
+    for (const fn of cleanupsC) {
+        fn()
+    }
+    assert.equal(owners.has(pane1), false)
+    assert.equal(sessionClosed$.subscriberCount, 0)
+})

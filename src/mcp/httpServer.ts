@@ -1,5 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'crypto'
 import * as http from 'http'
+import { McpToolMode } from '../types'
 import { McpProtocolHandler, SUPPORTED_PROTOCOL_VERSIONS } from './protocol'
 
 export type McpServerState = 'stopped' | 'running' | 'port_in_use' | 'error'
@@ -34,8 +35,10 @@ export class McpHttpServer {
     private server: http.Server | null = null
     private status: McpServerStatus
     private sessions = new Set<string>()
+    private streamableSessionToolModes = new Map<string, McpToolMode>()
     private streamableStreams = new Map<string, Set<SseClient>>()
     private legacySseClients = new Map<string, SseClient>()
+    private legacySseToolModes = new Map<string, McpToolMode>()
     private listeners = new Set<(status: McpServerStatus) => void>()
     private options: McpHttpServerOptions
 
@@ -111,11 +114,38 @@ export class McpHttpServer {
         })
     }
 
+    notifyToolsListChanged (): void {
+        const notification = JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'notifications/tools/list_changed',
+        })
+        const frame = `event: message\ndata: ${notification}\n\n`
+        const writeFrame = (client: SseClient): void => {
+            if (client.res.writableEnded || client.res.destroyed) {
+                return
+            }
+            try {
+                client.res.write(frame)
+            } catch {
+                // Ignore broken SSE sockets so one dropped client never aborts config save or sibling notifications.
+            }
+        }
+        for (const set of this.streamableStreams.values()) {
+            for (const client of set) {
+                writeFrame(client)
+            }
+        }
+        for (const client of this.legacySseClients.values()) {
+            writeFrame(client)
+        }
+    }
+
     async stop (): Promise<void> {
         for (const client of this.legacySseClients.values()) {
             this.closeSseClient(client)
         }
         this.legacySseClients.clear()
+        this.legacySseToolModes.clear()
 
         for (const set of this.streamableStreams.values()) {
             for (const client of set) {
@@ -124,6 +154,7 @@ export class McpHttpServer {
         }
         this.streamableStreams.clear()
         this.sessions.clear()
+        this.streamableSessionToolModes.clear()
 
         const server = this.server
         this.server = null
@@ -175,7 +206,8 @@ export class McpHttpServer {
             this.writeJson(res, 200, {
                 ok: true,
                 name: 'tabby-space',
-                version: '0.1.0',
+                version: '0.2.0',
+                toolMode: this.protocol.getToolMode(),
                 ...this.getStatus(),
             })
             return
@@ -187,12 +219,12 @@ export class McpHttpServer {
         }
 
         if (url.pathname === '/mcp') {
-            await this.handleStreamableMcp(req, res)
+            await this.handleStreamableMcp(req, res, parseToolModeQuery(url))
             return
         }
 
         if (this.options.enableLegacySse && url.pathname === '/sse' && req.method === 'GET') {
-            this.handleLegacySse(req, res)
+            this.handleLegacySse(req, res, parseToolModeQuery(url))
             return
         }
 
@@ -204,12 +236,17 @@ export class McpHttpServer {
         this.writeJson(res, 404, { error: `Not found: ${req.method} ${url.pathname}` })
     }
 
-    private async handleStreamableMcp (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    private async handleStreamableMcp (
+        req: http.IncomingMessage,
+        res: http.ServerResponse,
+        toolModeOverride?: McpToolMode,
+    ): Promise<void> {
         const headerSessionId = readHeader(req, 'mcp-session-id')
 
         if (req.method === 'DELETE') {
             if (headerSessionId) {
                 this.sessions.delete(headerSessionId)
+                this.streamableSessionToolModes.delete(headerSessionId)
                 const streams = this.streamableStreams.get(headerSessionId)
                 if (streams) {
                     for (const c of streams) {
@@ -263,14 +300,19 @@ export class McpHttpServer {
                 sessionId = randomUUID()
                 this.sessions.add(sessionId)
             }
+            if (toolModeOverride) {
+                this.streamableSessionToolModes.set(sessionId, toolModeOverride)
+            }
         } else if (sessionId && !this.sessions.has(sessionId)) {
             this.writeJson(res, 404, { error: 'Unknown or terminated MCP session' })
             return
         }
 
+        const effectiveToolMode = toolModeOverride ?? (sessionId ? this.streamableSessionToolModes.get(sessionId) : undefined)
         const responses = []
+        const reqCtx = effectiveToolMode ? { toolMode: effectiveToolMode } : undefined
         for (const msg of messages) {
-            const response = await this.protocol.handleRequest(msg)
+            const response = await this.protocol.handleRequest(msg, reqCtx)
             if (response !== null) {
                 responses.push(response)
             }
@@ -330,7 +372,11 @@ export class McpHttpServer {
         bucket.add(client)
     }
 
-    private handleLegacySse (req: http.IncomingMessage, res: http.ServerResponse): void {
+    private handleLegacySse (
+        req: http.IncomingMessage,
+        res: http.ServerResponse,
+        toolModeOverride?: McpToolMode,
+    ): void {
         const sid = randomUUID()
         res.writeHead(200, {
             'Content-Type': 'text/event-stream; charset=utf-8',
@@ -338,8 +384,12 @@ export class McpHttpServer {
             'Connection': 'keep-alive',
         })
         res.write(`event: endpoint\ndata: /messages?sessionId=${encodeURIComponent(sid)}\n\n`)
+        if (toolModeOverride) {
+            this.legacySseToolModes.set(sid, toolModeOverride)
+        }
         const client = this.createSseClient(sid, res, () => {
             this.legacySseClients.delete(sid)
+            this.legacySseToolModes.delete(sid)
         })
         this.legacySseClients.set(sid, client)
     }
@@ -372,8 +422,10 @@ export class McpHttpServer {
         }
 
         const messages = Array.isArray(body) ? body : [body]
+        const toolModeOverride = parseToolModeQuery(url) ?? this.legacySseToolModes.get(sid)
+        const reqCtx = toolModeOverride ? { toolMode: toolModeOverride } : undefined
         for (const msg of messages) {
-            const response = await this.protocol.handleRequest(msg)
+            const response = await this.protocol.handleRequest(msg, reqCtx)
             if (response !== null && !client.res.writableEnded) {
                 client.res.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`)
             }
@@ -536,6 +588,14 @@ function isJsonContentType (contentType: string | undefined): boolean {
     }
     const mediaType = contentType.split(';')[0]?.trim().toLowerCase()
     return mediaType === 'application/json' || Boolean(mediaType?.endsWith('+json'))
+}
+
+function parseToolModeQuery (url: URL): McpToolMode | undefined {
+    const raw = url.searchParams.get('tools')?.trim().toLowerCase()
+    if (raw === 'adapter' || raw === 'individual') {
+        return raw
+    }
+    return undefined
 }
 
 function validatePort (port: number): number {

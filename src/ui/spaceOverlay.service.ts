@@ -47,6 +47,7 @@ export class SpaceOverlayService implements OnDestroy {
     private overviewController: SpaceOverviewController | null = null
     private overviewOpen = false
     private agentBarEl: HTMLElement | null = null
+    private auroraEl: HTMLDivElement | null = null
     private emptyEl: HTMLElement | null = null
     private homeController: SpaceHomeController | null = null
     private approvalStackEl: HTMLElement | null = null
@@ -150,6 +151,8 @@ export class SpaceOverlayService implements OnDestroy {
         this.overviewEl?.remove()
         this.railEl?.remove()
         this.agentBarEl?.remove()
+        this.auroraEl?.remove()
+        this.auroraEl = null
         this.emptyEl?.remove()
         this.approvalStackEl?.remove()
         this.viewportEl?.classList.remove(
@@ -301,6 +304,9 @@ export class SpaceOverlayService implements OnDestroy {
         this.agentBarEl.className = 'ts-agent-bar'
         this.agentBarEl.style.display = 'none'
         viewport.appendChild(this.agentBarEl)
+
+        this.auroraEl = createAgentAuroraLayer()
+        viewport.appendChild(this.auroraEl)
 
         this.emptyEl = document.createElement('div')
         this.emptyEl.className = 'ts-empty-space'
@@ -604,6 +610,7 @@ export class SpaceOverlayService implements OnDestroy {
         if (!active || active.kind !== 'agent') {
             this.viewportEl?.classList.remove('ts-agent-bar-visible')
             this.agentBarEl.style.display = 'none'
+            this.syncAgentAurora(null)
             return
         }
 
@@ -617,6 +624,21 @@ export class SpaceOverlayService implements OnDestroy {
             this.buildAgentBarCenter(active),
             this.buildAgentBarActions(active),
         )
+        this.syncAgentAurora(active)
+    }
+
+    private syncAgentAurora (active: SpaceRecord | null): void {
+        if (!this.auroraEl) {
+            return
+        }
+        if (!active || active.kind !== 'agent' || active.ownership === 'user') {
+            this.auroraEl.style.display = 'none'
+            this.auroraEl.className = 'ts-agent-aurora'
+            return
+        }
+        this.auroraEl.style.display = 'block'
+        this.auroraEl.style.setProperty('--ts-accent', active.color)
+        this.auroraEl.className = resolveAgentAuroraClass(active)
     }
 
     private buildAgentBarLeft (active: SpaceRecord): HTMLDivElement {
@@ -1075,6 +1097,25 @@ export class SpaceOverlayService implements OnDestroy {
     }
 }
 
+function createAgentAuroraLayer (): HTMLDivElement {
+    const root = document.createElement('div')
+    root.className = 'ts-agent-aurora'
+    root.setAttribute('aria-hidden', 'true')
+    root.style.display = 'none'
+
+    const topVeil = document.createElement('div')
+    topVeil.className = 'ts-aurora-veil ts-aurora-veil-top'
+
+    const edgeVeil = document.createElement('div')
+    edgeVeil.className = 'ts-aurora-veil ts-aurora-veil-edge'
+
+    const frame = document.createElement('div')
+    frame.className = 'ts-aurora-frame'
+
+    root.append(topVeil, edgeVeil, frame)
+    return root
+}
+
 function resolveAgentBarClass (active: SpaceRecord): string {
     if (active.ownership === 'agentDelegatedToUser') {
         return 'ts-agent-bar is-delegated'
@@ -1085,7 +1126,17 @@ function resolveAgentBarClass (active: SpaceRecord): string {
     if (active.activity.busy) {
         return 'ts-agent-bar is-busy'
     }
-    return 'ts-agent-bar'
+    return 'ts-agent-bar is-standby'
+}
+
+function resolveAgentAuroraClass (active: SpaceRecord): string {
+    if (active.ownership === 'agentDelegatedToUser') {
+        return 'ts-agent-aurora is-delegated'
+    }
+    if (active.activity.busy) {
+        return 'ts-agent-aurora is-busy'
+    }
+    return 'ts-agent-aurora is-standby'
 }
 
 function describeAgentBarState (active: SpaceRecord, t: TranslateFn): string {

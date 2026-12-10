@@ -341,6 +341,23 @@ export class SpaceManager {
         return match
     }
 
+    renameTabLabel (spaceId: string, tabRef: string, nextLabel: string): SpaceTabRecord {
+        const clean = nextLabel.trim()
+        if (!clean) {
+            throw new SpaceError('INVALID_PARAMS', 'Tab label must not be empty')
+        }
+        const tab = this.resolveTabInSpace(spaceId, tabRef)
+        const conflict = this.getTabsInSpace(spaceId).find(t => t.tabId !== tab.tabId && t.label === clean)
+        if (conflict) {
+            throw new SpaceError('INVALID_PARAMS', `Tab label '${clean}' is already used in space '${spaceId}'`, { spaceId, label: clean })
+        }
+        if (tab.label !== clean) {
+            tab.label = clean
+            this.emit()
+        }
+        return tab
+    }
+
     moveTabToSpace (tabId: string, targetSpaceId: string): SpaceTabRecord {
         const tab = this.tabs.get(tabId)
         if (!tab) {

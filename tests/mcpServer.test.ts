@@ -4,12 +4,47 @@ import test from 'node:test'
 import { SpaceManager } from '../src/core/spaceManager'
 import { isAllowedLoopbackHost, isAllowedLoopbackOrigin, McpHttpServer } from '../src/mcp/httpServer'
 import { McpProtocolHandler, McpToolBackend } from '../src/mcp/protocol'
-import { parseMcpPort, SpaceError, TabSnapshot } from '../src/types'
+import {
+    ExecMode,
+    ExecTimeoutAction,
+    InputSignal,
+    PaneSnapshot,
+    parseMcpPort,
+    RunningCommandInfo,
+    SessionEnvironmentInfo,
+    SftpTransferRecord,
+    SftpTransferState,
+    SpaceError,
+    SplitPaneDirection,
+    TabSnapshot,
+} from '../src/types'
 
 class MockMcpBackend implements McpToolBackend {
     private readonly spaceManager = new SpaceManager()
     private readonly files = new Map<string, Buffer>([['/etc/demo.conf', Buffer.from('port=14232\n', 'utf8')]])
+    private readonly dirs = new Set<string>(['/', '/etc'])
+    private readonly titles = new Map<string, string>()
+    private readonly paneCounts = new Map<string, number>()
+    private readonly focusedPane = new Map<string, number>()
+    private readonly transfers = new Map<string, SftpTransferRecord>()
     private openSeq = 0
+    private transferSeq = 0
+
+    private makePanes (tabId: string): PaneSnapshot[] {
+        const count = this.paneCounts.get(tabId) ?? 1
+        const focused = this.focusedPane.get(tabId) ?? 0
+        return Array.from({ length: count }, (_, idx) => ({
+            paneIndex: idx,
+            title: `pane-${idx}`,
+            kind: 'ssh' as const,
+            isFocused: idx === focused,
+            terminalReady: true,
+            isSessionClosed: false,
+            canReconnect: true,
+            hasSshSession: true,
+            commandRunning: false,
+        }))
+    }
 
     private makeSnapshot (tabId: string): TabSnapshot {
         const meta = this.spaceManager.getTab(tabId)!
@@ -19,12 +54,21 @@ class MockMcpBackend implements McpToolBackend {
             spaceId: meta.spaceId,
             origin: meta.origin,
             adopted: Boolean(meta.adoptedFromSpaceId),
-            title: `ssh-${meta.label}`,
+            title: this.titles.get(tabId) ?? `ssh-${meta.label}`,
             kind: 'ssh',
             isActive: false,
             profileId: 'prof-ssh-1',
             profileName: 'prod-web',
             hasSshSession: true,
+            paneCount: this.paneCounts.get(tabId) ?? 1,
+            focusedPaneIndex: this.focusedPane.get(tabId) ?? 0,
+            terminalReady: true,
+            isSessionClosed: false,
+            canReconnect: true,
+            reconnectOffered: false,
+            keyboardInteractivePending: false,
+            keyboardInteractivePrompts: null,
+            commandRunning: false,
         }
     }
 
@@ -80,6 +124,14 @@ class MockMcpBackend implements McpToolBackend {
         }
     }
 
+    async quickConnect ({ spaceId, query, label }: { spaceId: string, query: string, label?: string }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        const tabId = `mock-tab-${++this.openSeq}`
+        this.spaceManager.registerTab(tabId, { spaceId, origin: 'agent', label })
+        this.titles.set(tabId, `qc:${query}`)
+        return { tab: this.makeSnapshot(tabId) }
+    }
+
     async listTabs ({ spaceId }: { spaceId?: string }) {
         const tabs = spaceId ? this.spaceManager.getTabsInSpace(spaceId) : []
         return { tabs: tabs.map(t => this.makeSnapshot(t.tabId)) }
@@ -109,13 +161,78 @@ class MockMcpBackend implements McpToolBackend {
         return { closed: true, tabId: target.tabId, label: target.label }
     }
 
-    async execCommand ({ spaceId, tab, command }: { spaceId: string, tab: string, command: string }) {
+    async selectTab ({ spaceId, tab, focusWindow }: { spaceId: string, tab: string, focusWindow?: boolean }) {
         this.spaceManager.assertAgentControl(spaceId)
-        this.spaceManager.resolveTabInSpace(spaceId, tab)
-        return { output: `ran:${command}`, exitCode: 0, timedOut: false, truncated: false, durationMs: 5, mode: 'sentinel' as const }
+        const target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        this.spaceManager.setLastActiveTab(spaceId, target.tabId)
+        return { tab: this.makeSnapshot(target.tabId), windowFocused: Boolean(focusWindow) }
     }
 
-    async sendInput ({ spaceId, tab, text }: { spaceId: string, tab: string, text?: string }) {
+    async duplicateTab ({ spaceId, tab, label }: { spaceId: string, tab: string, label?: string }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        this.spaceManager.resolveTabInSpace(spaceId, tab)
+        const tabId = `mock-tab-${++this.openSeq}`
+        this.spaceManager.registerTab(tabId, { spaceId, origin: 'agent', label })
+        return { tab: this.makeSnapshot(tabId) }
+    }
+
+    async renameTab ({ spaceId, tab, title, label }: { spaceId: string, tab: string, title?: string, label?: string }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        let target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        if (label !== undefined) {
+            target = this.spaceManager.renameTabLabel(spaceId, target.tabId, label)
+        }
+        if (title !== undefined) {
+            this.titles.set(target.tabId, title)
+        }
+        return { tab: this.makeSnapshot(target.tabId) }
+    }
+
+    async splitTab ({ spaceId, tab }: { spaceId: string, tab: string, direction?: SplitPaneDirection }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        const target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        const nextCount = (this.paneCounts.get(target.tabId) ?? 1) + 1
+        this.paneCounts.set(target.tabId, nextCount)
+        this.focusedPane.set(target.tabId, nextCount - 1)
+        return { tab: this.makeSnapshot(target.tabId), panes: this.makePanes(target.tabId), newPaneIndex: nextCount - 1 }
+    }
+
+    async listPanes ({ spaceId, tab }: { spaceId: string, tab: string }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        const target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        return { tabId: target.tabId, label: target.label, panes: this.makePanes(target.tabId) }
+    }
+
+    async focusPane ({ spaceId, tab, paneIndex }: { spaceId: string, tab: string, paneIndex: number }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        const target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        this.focusedPane.set(target.tabId, paneIndex)
+        return { tabId: target.tabId, label: target.label, focusedPaneIndex: paneIndex, panes: this.makePanes(target.tabId) }
+    }
+
+    async execCommand ({ spaceId, tab, command, mode, onTimeout, paneIndex }: {
+        spaceId: string
+        tab: string
+        command: string
+        mode?: ExecMode
+        onTimeout?: ExecTimeoutAction
+        paneIndex?: number
+    }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        this.spaceManager.resolveTabInSpace(spaceId, tab)
+        const suffix = paneIndex !== undefined ? `@p${paneIndex}` : ''
+        return {
+            output: `ran:${command}${suffix}`,
+            exitCode: 0,
+            timedOut: false,
+            abortedOnTimeout: onTimeout === 'abort' ? false : undefined,
+            truncated: false,
+            durationMs: 5,
+            mode: mode ?? 'sentinel',
+        }
+    }
+
+    async sendInput ({ spaceId, tab, text }: { spaceId: string, tab: string, text?: string, signal?: InputSignal }) {
         this.spaceManager.assertAgentControl(spaceId)
         this.spaceManager.resolveTabInSpace(spaceId, tab)
         return { sent: true, bytes: (text ?? '').length }
@@ -130,6 +247,65 @@ class MockMcpBackend implements McpToolBackend {
         this.spaceManager.assertAgentControl(spaceId)
         this.spaceManager.resolveTabInSpace(spaceId, tab)
         return { output: 'done', matched: true, timedOut: false, truncated: false, durationMs: 1 }
+    }
+
+    async getCommandStatus ({ spaceId, tab }: { spaceId: string, tab?: string }): Promise<{ running: boolean, commands: RunningCommandInfo[] }> {
+        this.spaceManager.assertAgentControl(spaceId)
+        if (tab) {
+            this.spaceManager.resolveTabInSpace(spaceId, tab)
+        }
+        return { running: false, commands: [] }
+    }
+
+    async abortCommand ({ spaceId, tab, paneIndex = 0 }: { spaceId: string, tab: string, paneIndex?: number }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        const target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        return { aborted: true, wasRunning: false, signalSent: true, tabId: target.tabId, label: target.label, paneIndex }
+    }
+
+    async reconnectSession ({ spaceId, tab }: { spaceId: string, tab: string }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        const target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        return { reconnected: true, tab: this.makeSnapshot(target.tabId) }
+    }
+
+    async submitKeyboardInteractive ({ spaceId, tab, responses, reject }: { spaceId: string, tab: string, responses?: string[], reject?: boolean }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        this.spaceManager.resolveTabInSpace(spaceId, tab)
+        return { submitted: !reject, rejected: Boolean(reject), responseCount: reject ? 0 : (responses?.length ?? 0) }
+    }
+
+    async getSessionEnvironment ({ spaceId, tab, paneIndex = 0 }: { spaceId: string, tab: string, paneIndex?: number }): Promise<{ environment: SessionEnvironmentInfo }> {
+        this.spaceManager.assertAgentControl(spaceId)
+        const target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        return {
+            environment: {
+                tabId: target.tabId,
+                label: target.label,
+                paneIndex,
+                kind: 'ssh',
+                title: `ssh-${target.label}`,
+                profileId: 'prof-ssh-1',
+                profileName: 'prod-web',
+                profileType: 'ssh',
+                cwd: '/srv/app',
+                processName: 'zsh',
+                cols: 120,
+                rows: 40,
+                alternateScreen: false,
+                terminalReady: true,
+                isSessionClosed: false,
+                canReconnect: true,
+                reconnectOffered: false,
+                sshConnected: true,
+                sshHost: '10.0.0.10',
+                sshPort: 22,
+                sshUser: 'ops',
+                forwardedPorts: [],
+                keyboardInteractivePending: false,
+                keyboardInteractivePrompts: null,
+            },
+        }
     }
 
     async sftpList ({ spaceId, tab, path }: { spaceId: string, tab: string, path: string }) {
@@ -157,6 +333,114 @@ class MockMcpBackend implements McpToolBackend {
         const buf = Buffer.from(content, encoding)
         this.files.set(path, buf)
         return { path, bytesWritten: buf.length }
+    }
+
+    async sftpMkdir ({ spaceId, tab, path }: { spaceId: string, tab: string, path: string }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        this.spaceManager.resolveTabInSpace(spaceId, tab)
+        this.dirs.add(path)
+        return { path, created: [path] }
+    }
+
+    async sftpDelete ({ spaceId, tab, path }: { spaceId: string, tab: string, path: string }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        this.spaceManager.resolveTabInSpace(spaceId, tab)
+        const wasDir = this.dirs.delete(path)
+        this.files.delete(path)
+        return { path, deletedType: wasDir ? 'directory' as const : 'file' as const, removedCount: 1 }
+    }
+
+    async sftpRename ({ spaceId, tab, sourcePath, destPath }: { spaceId: string, tab: string, sourcePath: string, destPath: string }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        this.spaceManager.resolveTabInSpace(spaceId, tab)
+        const existing = this.files.get(sourcePath)
+        if (existing) {
+            this.files.delete(sourcePath)
+            this.files.set(destPath, existing)
+        }
+        return { sourcePath, destPath }
+    }
+
+    async sftpChmod ({ spaceId, tab, path, mode }: { spaceId: string, tab: string, path: string, mode: string | number }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        this.spaceManager.resolveTabInSpace(spaceId, tab)
+        return { path, mode: String(mode) }
+    }
+
+    async sftpUpload ({ spaceId, tab, localPath, remotePath, sync = true }: { spaceId: string, tab: string, localPath: string, remotePath: string, sync?: boolean }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        const target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        const record: SftpTransferRecord = {
+            transferId: `xfer-${++this.transferSeq}`,
+            spaceId,
+            tabId: target.tabId,
+            label: target.label,
+            direction: 'upload',
+            localPath,
+            remotePath,
+            state: sync ? 'completed' : 'running',
+            bytesTransferred: sync ? 128 : 0,
+            totalBytes: 128,
+            percent: sync ? 100 : 0,
+            startedAt: Date.now(),
+            completedAt: sync ? Date.now() : null,
+            error: null,
+        }
+        this.transfers.set(record.transferId, record)
+        return { transfer: record }
+    }
+
+    async sftpDownload ({ spaceId, tab, remotePath, localPath, sync = true }: { spaceId: string, tab: string, remotePath: string, localPath: string, sync?: boolean }) {
+        this.spaceManager.assertAgentControl(spaceId)
+        const target = this.spaceManager.resolveTabInSpace(spaceId, tab)
+        const record: SftpTransferRecord = {
+            transferId: `xfer-${++this.transferSeq}`,
+            spaceId,
+            tabId: target.tabId,
+            label: target.label,
+            direction: 'download',
+            localPath,
+            remotePath,
+            state: sync ? 'completed' : 'running',
+            bytesTransferred: sync ? 64 : 0,
+            totalBytes: 64,
+            percent: sync ? 100 : 0,
+            startedAt: Date.now(),
+            completedAt: sync ? Date.now() : null,
+            error: null,
+        }
+        this.transfers.set(record.transferId, record)
+        return { transfer: record }
+    }
+
+    async sftpTransferStatus ({ transferId }: { transferId: string }) {
+        const transfer = this.transfers.get(transferId)
+        if (!transfer) {
+            throw new SpaceError('TRANSFER_NOT_FOUND', 'missing')
+        }
+        return { transfer }
+    }
+
+    async sftpTransferList (params?: { spaceId?: string, status?: SftpTransferState }) {
+        const list = Array.from(this.transfers.values()).filter(t => {
+            if (params?.spaceId && t.spaceId !== params.spaceId) {
+                return false
+            }
+            if (params?.status && t.state !== params.status) {
+                return false
+            }
+            return true
+        })
+        return { transfers: list }
+    }
+
+    async sftpTransferCancel ({ transferId }: { transferId: string }) {
+        const transfer = this.transfers.get(transferId)
+        if (!transfer) {
+            throw new SpaceError('TRANSFER_NOT_FOUND', 'missing')
+        }
+        transfer.state = 'cancelled'
+        return { transfer }
     }
 }
 
@@ -193,12 +477,13 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     const baseUrl = `http://127.0.0.1:${status.port}`
     const authHeaders = { Authorization: 'Bearer secret-test-token' }
 
-    // 1) Health check works without auth
+    // 1) Health check works without auth and reports current toolMode
     const healthRes = await fetch(`${baseUrl}/health`)
     assert.equal(healthRes.status, 200)
-    const health = await healthRes.json() as { ok: boolean, name: string }
+    const health = await healthRes.json() as { ok: boolean, name: string, toolMode: string }
     assert.equal(health.ok, true)
     assert.equal(health.name, 'tabby-space')
+    assert.equal(health.toolMode, 'adapter')
 
     // 2) DNS-rebinding Origin guard rejects non-loopback Origin
     const evilRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 1, method: 'ping' }, {
@@ -242,10 +527,49 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
         return (await res.json()) as { result: { isError?: boolean, structuredContent: any } }
     }
 
-    const listToolsRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, authHeaders)
-    const toolsJson = await listToolsRes.json() as { result: { tools: Array<{ name: string }> } }
-    assert.equal(toolsJson.result.tools.length, 20)
+    // Default adapter mode exposes 1 unified tool (`tabby_space`); ?tools=individual exposes all 41 tools.
+    const listAdapterRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, authHeaders)
+    const adapterToolsJson = await listAdapterRes.json() as { result: { tools: Array<{ name: string }> } }
+    assert.equal(adapterToolsJson.result.tools.length, 1)
+    assert.equal(adapterToolsJson.result.tools[0].name, 'tabby_space')
 
+    const listIndividualRes = await rpcPost(`${baseUrl}/mcp?tools=individual`, { jsonrpc: '2.0', id: 201, method: 'tools/list' }, authHeaders)
+    const toolsJson = await listIndividualRes.json() as { result: { tools: Array<{ name: string }> } }
+    assert.equal(toolsJson.result.tools.length, 41)
+    assert.equal(new Set(toolsJson.result.tools.map(tool => tool.name)).size, 41)
+
+    // Invoke via single unified `tabby_space` adapter (both nested params and flat arguments) + `help`.
+    const adapterHelp = await callTool(202, 'tabby_space', { action: 'help', params: { action: 'exec_command' } })
+    assert.equal(adapterHelp.result.isError, undefined)
+    assert.equal(adapterHelp.result.structuredContent.action, 'exec_command')
+    assert.equal(adapterHelp.result.structuredContent.category, 'terminal')
+
+    const adapterCreated = await callTool(203, 'tabby_space', { action: 'space_create', params: {}, name: 'Adapter Space' })
+    assert.equal(adapterCreated.result.isError, undefined)
+    const adapterSpaceId = adapterCreated.result.structuredContent.space.id as string
+
+    const adapterFlat = await callTool(204, 'tabby_space', { action: 'space_finish', spaceId: adapterSpaceId, keep: [] })
+    assert.equal(adapterFlat.result.isError, undefined)
+    assert.equal(adapterFlat.result.structuredContent.spaceClosed, true)
+
+    // Streamable HTTP session initialized with ?tools=individual pins individual mode on subsequent calls.
+    const indInitRes = await rpcPost(`${baseUrl}/mcp?tools=individual`, {
+        jsonrpc: '2.0',
+        id: 205,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {} },
+    }, authHeaders)
+    const indSid = indInitRes.headers.get('mcp-session-id')!
+    const indInitJson = await indInitRes.json() as { result: { instructions: string } }
+    assert.match(indInitJson.result.instructions, /Workflow: call space_create/)
+    const pinnedListRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 206, method: 'tools/list' }, {
+        ...authHeaders,
+        'Mcp-Session-Id': indSid,
+    })
+    assert.equal(((await pinnedListRes.json()) as { result: { tools: unknown[] } }).result.tools.length, 41)
+    await fetch(`${baseUrl}/mcp`, { method: 'DELETE', headers: { ...authHeaders, 'Mcp-Session-Id': indSid } })
+
+    // Direct individual tool calls remain 100% backwards compatible in adapter mode.
     const created = await callTool(3, 'space_create', { name: 'Nginx Audit' })
     assert.equal(created.result.isError, undefined)
     const spaceId = created.result.structuredContent.space.id as string
@@ -295,7 +619,7 @@ test('McpHttpServer supports legacy /sse + /messages transport', async (t) => {
 
     const baseUrl = `http://127.0.0.1:${status.port}`
     const controller = new AbortController()
-    const sseRes = await fetch(`${baseUrl}/sse`, { signal: controller.signal })
+    const sseRes = await fetch(`${baseUrl}/sse?tools=individual`, { signal: controller.signal })
     assert.equal(sseRes.status, 200)
     const reader = sseRes.body!.getReader()
     const decoder = new TextDecoder()
@@ -308,7 +632,7 @@ test('McpHttpServer supports legacy /sse + /messages transport', async (t) => {
     const msgRes = await fetch(`${baseUrl}${endpointMatch[1]}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list' }),
     })
     assert.equal(msgRes.status, 202)
 
@@ -316,9 +640,17 @@ test('McpHttpServer supports legacy /sse + /messages transport', async (t) => {
     const secondChunk = decoder.decode(second.value)
     assert.match(secondChunk, /event: message/)
     assert.match(secondChunk, /"id":99/)
+    assert.match(secondChunk, /"sftp_transfer_cancel"/)
+
+    server.notifyToolsListChanged()
+    const third = await reader.read()
+    const thirdChunk = decoder.decode(third.value)
+    assert.match(thirdChunk, /notifications\/tools\/list_changed/)
 
     controller.abort()
     await reader.cancel().catch(() => null)
+    // Notifying after the SSE client disconnects must never throw.
+    assert.doesNotThrow(() => server.notifyToolsListChanged())
 })
 
 test('McpHttpServer blocks Origin:null, text/plain CSRF, forged Host, terminated sessions, and bad JSON-RPC', async (t) => {
@@ -378,6 +710,11 @@ test('McpHttpServer blocks Origin:null, text/plain CSRF, forged Host, terminated
     })).json() as { error: { code: number } }
     assert.equal(unknownTool.error.code, -32602)
 
+    const unknownSftpTool = await (await rpcPost(`${baseUrl}/mcp`, {
+        jsonrpc: '2.0', id: 401, method: 'tools/call', params: { name: 'sftp_nonexistent', arguments: {} },
+    })).json() as { error: { code: number } }
+    assert.equal(unknownSftpTool.error.code, -32602)
+
     const badParams = await (await rpcPost(`${baseUrl}/mcp`, {
         jsonrpc: '2.0', id: 5, method: 'ping', params: ['invalid'],
     })).json() as { error: { code: number } }
@@ -413,4 +750,119 @@ test('parseMcpPort validates numbers/strings and McpHttpServer restarts cleanly 
     const body = await healthRes.json() as { ok: boolean, port: number }
     assert.equal(body.ok, true)
     assert.equal(body.port, second.port)
+})
+
+test('McpProtocolHandler dispatches all expanded 21 tools with parameter validation', async () => {
+    const protocol = new McpProtocolHandler(createMockBackend())
+    let seq = 1
+    const call = async (name: string, args: Record<string, unknown>) => {
+        const res = await protocol.handleRequest({
+            jsonrpc: '2.0',
+            id: seq++,
+            method: 'tools/call',
+            params: { name, arguments: args },
+        })
+        assert.ok(res && 'result' in res)
+        return res.result as { isError?: boolean, structuredContent: any }
+    }
+
+    const spaceId = (await call('space_create', { name: 'Parity Suite' })).structuredContent.space.id as string
+    const qc = await call('quick_connect', { spaceId, query: 'ops@10.0.0.10:22', label: 'bastion' })
+    assert.equal(qc.structuredContent.tab.label, 'bastion')
+    assert.equal(qc.structuredContent.tab.title, 'qc:ops@10.0.0.10:22')
+
+    const dup = await call('tab_duplicate', { spaceId, tab: 'bastion', label: 'worker' })
+    assert.equal(dup.structuredContent.tab.label, 'worker')
+
+    const renamed = await call('tab_rename', { spaceId, tab: 'worker', title: 'Worker Node', label: 'w1' })
+    assert.equal(renamed.structuredContent.tab.label, 'w1')
+    assert.equal(renamed.structuredContent.tab.title, 'Worker Node')
+
+    const selected = await call('tab_select', { spaceId, tab: 'w1', focusWindow: true })
+    assert.equal(selected.structuredContent.windowFocused, true)
+
+    const split = await call('tab_split', { spaceId, tab: 'w1', direction: 'bottom' })
+    assert.equal(split.structuredContent.newPaneIndex, 1)
+    assert.equal(split.structuredContent.panes.length, 2)
+
+    const panes = await call('pane_list', { spaceId, tab: 'w1' })
+    assert.equal(panes.structuredContent.panes.length, 2)
+
+    const focused = await call('pane_focus', { spaceId, tab: 'w1', paneIndex: 0 })
+    assert.equal(focused.structuredContent.focusedPaneIndex, 0)
+
+    const execPane = await call('exec_command', { spaceId, tab: 'w1', command: 'uname', mode: 'powershell', onTimeout: 'abort', paneIndex: 1 })
+    assert.equal(execPane.structuredContent.output, 'ran:uname@p1')
+    assert.equal(execPane.structuredContent.mode, 'powershell')
+
+    const cmdStatus = await call('command_status', { spaceId })
+    assert.equal(cmdStatus.structuredContent.running, false)
+
+    const aborted = await call('command_abort', { spaceId, tab: 'w1', paneIndex: 1 })
+    assert.equal(aborted.structuredContent.signalSent, true)
+
+    const reconnected = await call('session_reconnect', { spaceId, tab: 'w1' })
+    assert.equal(reconnected.structuredContent.reconnected, true)
+
+    const ki = await call('ssh_keyboard_interactive', { spaceId, tab: 'w1', responses: ['123456'] })
+    assert.equal(ki.structuredContent.submitted, true)
+    assert.equal(ki.structuredContent.responseCount, 1)
+
+    const env = await call('session_environment', { spaceId, tab: 'w1' })
+    assert.equal(env.structuredContent.environment.cwd, '/srv/app')
+    assert.equal(env.structuredContent.environment.sshHost, '10.0.0.10')
+
+    assert.equal((await call('sftp_mkdir', { spaceId, tab: 'w1', path: '/srv/releases', recursive: true })).structuredContent.path, '/srv/releases')
+    assert.equal((await call('sftp_rename', { spaceId, tab: 'w1', sourcePath: '/etc/demo.conf', destPath: '/etc/demo.bak' })).structuredContent.destPath, '/etc/demo.bak')
+    assert.equal((await call('sftp_chmod', { spaceId, tab: 'w1', path: '/etc/demo.bak', mode: '0640' })).structuredContent.mode, '0640')
+    assert.equal((await call('sftp_delete', { spaceId, tab: 'w1', path: '/srv/releases', recursive: true })).structuredContent.deletedType, 'directory')
+
+    const up = await call('sftp_upload', { spaceId, tab: 'w1', localPath: '/tmp/a', remotePath: '/srv/a', sync: true })
+    assert.equal(up.structuredContent.transfer.state, 'completed')
+
+    const dl = await call('sftp_download', { spaceId, tab: 'w1', remotePath: '/srv/a', localPath: '/tmp/b', sync: false })
+    const dlId = dl.structuredContent.transfer.transferId as string
+    assert.equal((await call('sftp_transfer_status', { transferId: dlId })).structuredContent.transfer.state, 'running')
+    assert.equal((await call('sftp_transfer_list', { spaceId })).structuredContent.transfers.length, 2)
+    assert.equal((await call('sftp_transfer_cancel', { transferId: dlId })).structuredContent.transfer.state, 'cancelled')
+
+    // Invalid paneIndex and numeric chmod mode must be rejected with INVALID_PARAMS.
+    const badPane = await call('pane_focus', { spaceId, tab: 'w1', paneIndex: -1 })
+    assert.equal(badPane.isError, true)
+    assert.equal(badPane.structuredContent.error.code, 'INVALID_PARAMS')
+
+    const badMode = await call('sftp_chmod', { spaceId, tab: 'w1', path: '/etc/demo.bak', mode: 755 })
+    assert.equal(badMode.isError, true)
+    assert.equal(badMode.structuredContent.error.code, 'INVALID_PARAMS')
+
+    // Unified adapter tool supports help category filtering, action dispatch, and strict error validation.
+    const helpSftp = await call('tabby_space', { action: 'help', params: { category: 'sftp' } })
+    assert.equal(helpSftp.structuredContent.totalActions, 13)
+
+    const adapterExec = await call('tabby_space', {
+        action: 'exec_command',
+        command: 'ignored',
+        params: { spaceId, tab: 'w1', command: 'uptime' },
+    })
+    assert.equal(adapterExec.structuredContent.output, 'ran:uptime')
+
+    const unknownAction = await call('tabby_space', { action: 'no_such_action', params: {} })
+    assert.equal(unknownAction.isError, true)
+    assert.equal(unknownAction.structuredContent.error.code, 'INVALID_PARAMS')
+
+    const nestedAdapter = await call('tabby_space', { action: 'tabby_space', params: {} })
+    assert.equal(nestedAdapter.isError, true)
+    assert.equal(nestedAdapter.structuredContent.error.code, 'INVALID_PARAMS')
+
+    const badParamsType = await call('tabby_space', { action: 'space_list', params: ['bad'] as unknown as Record<string, unknown> })
+    assert.equal(badParamsType.isError, true)
+    assert.equal(badParamsType.structuredContent.error.code, 'INVALID_PARAMS')
+
+    // Switching toolMode updates tools/list immediately.
+    protocol.setToolMode('individual')
+    const indList = await protocol.handleRequest({ jsonrpc: '2.0', id: seq++, method: 'tools/list' })
+    assert.equal(((indList?.result as { tools: unknown[] }).tools).length, 41)
+    protocol.setToolMode('adapter')
+    const adList = await protocol.handleRequest({ jsonrpc: '2.0', id: seq++, method: 'tools/list' })
+    assert.equal(((adList?.result as { tools: unknown[] }).tools).length, 1)
 })
