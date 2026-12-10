@@ -1,0 +1,613 @@
+import { createHash, randomUUID, timingSafeEqual } from 'crypto'
+import * as http from 'http'
+import { McpProtocolHandler, SUPPORTED_PROTOCOL_VERSIONS } from './protocol'
+
+export type McpServerState = 'stopped' | 'running' | 'port_in_use' | 'error'
+
+export interface McpServerStatus {
+    state: McpServerState
+    host: string
+    port: number
+    mcpUrl: string
+    sseUrl: string | null
+    activeSessions: number
+    error: string | null
+}
+
+export interface McpHttpServerOptions {
+    port: number
+    enableLegacySse: boolean
+    authToken?: string
+}
+
+interface SseClient {
+    id: string
+    res: http.ServerResponse
+    keepAlive: ReturnType<typeof setInterval>
+}
+
+const LOOPBACK_HOST = '127.0.0.1'
+const MAX_BODY_BYTES = 4 * 1024 * 1024
+const SSE_KEEPALIVE_MS = 25_000
+
+export class McpHttpServer {
+    private server: http.Server | null = null
+    private status: McpServerStatus
+    private sessions = new Set<string>()
+    private streamableStreams = new Map<string, Set<SseClient>>()
+    private legacySseClients = new Map<string, SseClient>()
+    private listeners = new Set<(status: McpServerStatus) => void>()
+    private options: McpHttpServerOptions
+
+    constructor (
+        private readonly protocol: McpProtocolHandler,
+        initialOptions: McpHttpServerOptions,
+    ) {
+        this.options = { ...initialOptions }
+        this.status = this.buildStatus('stopped', null)
+    }
+
+    subscribeStatus (listener: (status: McpServerStatus) => void): () => void {
+        this.listeners.add(listener)
+        return () => {
+            this.listeners.delete(listener)
+        }
+    }
+
+    getStatus (): McpServerStatus {
+        return {
+            ...this.status,
+            activeSessions: this.sessions.size + this.legacySseClients.size,
+        }
+    }
+
+    async start (nextOptions?: Partial<McpHttpServerOptions>): Promise<McpServerStatus> {
+        if (nextOptions) {
+            this.options = { ...this.options, ...nextOptions }
+        }
+        if (this.server) {
+            await this.stop()
+        }
+
+        const port = validatePort(this.options.port)
+        this.options.port = port
+
+        const server = http.createServer((req, res) => {
+            void this.handleHttpRequest(req, res).catch((err) => {
+                if (!res.headersSent) {
+                    this.writeJson(res, 500, { error: `Internal error: ${(err as Error).message}` })
+                } else if (!res.writableEnded) {
+                    res.end()
+                }
+            })
+        })
+        this.server = server
+
+        return new Promise<McpServerStatus>((resolve) => {
+            const onError = (err: NodeJS.ErrnoException): void => {
+                server.removeListener('listening', onListening)
+                this.server = null
+                if (err.code === 'EADDRINUSE') {
+                    this.updateStatus('port_in_use', `Port ${port} is already in use (another Tabby window or service may be listening)`)
+                } else {
+                    this.updateStatus('error', err.message)
+                }
+                resolve(this.getStatus())
+            }
+
+            const onListening = (): void => {
+                server.removeListener('error', onError)
+                const addr = server.address()
+                if (addr && typeof addr === 'object') {
+                    this.options.port = addr.port
+                }
+                this.updateStatus('running', null)
+                resolve(this.getStatus())
+            }
+
+            server.once('error', onError)
+            server.once('listening', onListening)
+            server.listen(port, LOOPBACK_HOST)
+        })
+    }
+
+    async stop (): Promise<void> {
+        for (const client of this.legacySseClients.values()) {
+            this.closeSseClient(client)
+        }
+        this.legacySseClients.clear()
+
+        for (const set of this.streamableStreams.values()) {
+            for (const client of set) {
+                this.closeSseClient(client)
+            }
+        }
+        this.streamableStreams.clear()
+        this.sessions.clear()
+
+        const server = this.server
+        this.server = null
+        if (server) {
+            server.closeAllConnections?.()
+            await new Promise<void>((resolve) => {
+                server.close(() => resolve())
+            })
+        }
+        this.updateStatus('stopped', null)
+    }
+
+    private async handleHttpRequest (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+        const hostHeader = readHeader(req, 'host')
+        if (!isAllowedLoopbackHost(hostHeader, this.options.port)) {
+            this.writeJson(res, 403, { error: 'Forbidden Host: loopback access only' })
+            return
+        }
+
+        const origin = req.headers.origin
+        if (!isAllowedLoopbackOrigin(origin)) {
+            this.writeJson(res, 403, { error: 'Forbidden Origin: loopback access only' })
+            return
+        }
+
+        if (origin) {
+            res.setHeader('Access-Control-Allow-Origin', origin)
+            res.setHeader('Vary', 'Origin')
+        }
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version')
+        res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version')
+
+        if (req.method === 'OPTIONS') {
+            res.writeHead(204)
+            res.end()
+            return
+        }
+
+        let url: URL
+        try {
+            url = new URL(req.url ?? '/', `http://${LOOPBACK_HOST}:${this.options.port}`)
+        } catch {
+            this.writeJson(res, 400, { error: 'Malformed request URL' })
+            return
+        }
+
+        if (req.method === 'GET' && url.pathname === '/health') {
+            this.writeJson(res, 200, {
+                ok: true,
+                name: 'tabby-space',
+                version: '0.1.0',
+                ...this.getStatus(),
+            })
+            return
+        }
+
+        if (!this.isAuthorized(req)) {
+            this.writeJson(res, 401, { error: 'Unauthorized: invalid or missing Bearer token' })
+            return
+        }
+
+        if (url.pathname === '/mcp') {
+            await this.handleStreamableMcp(req, res)
+            return
+        }
+
+        if (this.options.enableLegacySse && url.pathname === '/sse' && req.method === 'GET') {
+            this.handleLegacySse(req, res)
+            return
+        }
+
+        if (this.options.enableLegacySse && url.pathname === '/messages' && req.method === 'POST') {
+            await this.handleLegacyMessage(req, res, url)
+            return
+        }
+
+        this.writeJson(res, 404, { error: `Not found: ${req.method} ${url.pathname}` })
+    }
+
+    private async handleStreamableMcp (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+        const headerSessionId = readHeader(req, 'mcp-session-id')
+
+        if (req.method === 'DELETE') {
+            if (headerSessionId) {
+                this.sessions.delete(headerSessionId)
+                const streams = this.streamableStreams.get(headerSessionId)
+                if (streams) {
+                    for (const c of streams) {
+                        this.closeSseClient(c)
+                    }
+                    this.streamableStreams.delete(headerSessionId)
+                }
+            }
+            res.writeHead(204)
+            res.end()
+            return
+        }
+
+        if (req.method === 'GET') {
+            this.handleStreamableGet(req, res, headerSessionId)
+            return
+        }
+
+        if (req.method !== 'POST') {
+            this.writeJson(res, 405, { error: 'Method Not Allowed' })
+            return
+        }
+
+        if (!isJsonContentType(readHeader(req, 'content-type'))) {
+            this.writeJson(res, 415, { error: 'Unsupported Media Type: Content-Type must be application/json' })
+            return
+        }
+
+        const parsed = await this.readAndParseBody(req, res, true)
+        if (!parsed.ok) {
+            return
+        }
+        const body = parsed.body
+        if (Array.isArray(body) && body.length === 0) {
+            this.writeJson(res, 400, {
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32600, message: 'Invalid Request: empty JSON-RPC batch' },
+            })
+            return
+        }
+
+        const messages = Array.isArray(body) ? body : [body]
+        const isInitialize = messages.some(
+            m => m && typeof m === 'object' && (m as { method?: unknown }).method === 'initialize',
+        )
+
+        let sessionId = headerSessionId
+        if (isInitialize) {
+            if (!sessionId || !this.sessions.has(sessionId)) {
+                sessionId = randomUUID()
+                this.sessions.add(sessionId)
+            }
+        } else if (sessionId && !this.sessions.has(sessionId)) {
+            this.writeJson(res, 404, { error: 'Unknown or terminated MCP session' })
+            return
+        }
+
+        const responses = []
+        for (const msg of messages) {
+            const response = await this.protocol.handleRequest(msg)
+            if (response !== null) {
+                responses.push(response)
+            }
+        }
+
+        if (sessionId) {
+            res.setHeader('Mcp-Session-Id', sessionId)
+        }
+        res.setHeader('MCP-Protocol-Version', SUPPORTED_PROTOCOL_VERSIONS[0])
+
+        if (responses.length === 0) {
+            res.writeHead(202)
+            res.end()
+            return
+        }
+
+        const payload = Array.isArray(body) ? responses : responses[0]
+        this.writeJson(res, 200, payload)
+    }
+
+    private handleStreamableGet (
+        req: http.IncomingMessage,
+        res: http.ServerResponse,
+        headerSessionId: string | undefined,
+    ): void {
+        const accept = readHeader(req, 'accept') ?? ''
+        if (accept && !accept.includes('text/event-stream') && !accept.includes('*/*')) {
+            this.writeJson(res, 406, { error: 'Not Acceptable: GET /mcp requires text/event-stream' })
+            return
+        }
+        if (headerSessionId && !this.sessions.has(headerSessionId)) {
+            this.writeJson(res, 404, { error: 'Unknown or terminated MCP session' })
+            return
+        }
+        const sid = headerSessionId || randomUUID()
+        this.sessions.add(sid)
+        res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+            'Mcp-Session-Id': sid,
+            'MCP-Protocol-Version': SUPPORTED_PROTOCOL_VERSIONS[0],
+        })
+        res.write(': connected\n\n')
+        const client = this.createSseClient(sid, res, () => {
+            const set = this.streamableStreams.get(sid)
+            set?.delete(client)
+            if (set && set.size === 0) {
+                this.streamableStreams.delete(sid)
+            }
+        })
+        let bucket = this.streamableStreams.get(sid)
+        if (!bucket) {
+            bucket = new Set()
+            this.streamableStreams.set(sid, bucket)
+        }
+        bucket.add(client)
+    }
+
+    private handleLegacySse (req: http.IncomingMessage, res: http.ServerResponse): void {
+        const sid = randomUUID()
+        res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+        })
+        res.write(`event: endpoint\ndata: /messages?sessionId=${encodeURIComponent(sid)}\n\n`)
+        const client = this.createSseClient(sid, res, () => {
+            this.legacySseClients.delete(sid)
+        })
+        this.legacySseClients.set(sid, client)
+    }
+
+    private async handleLegacyMessage (
+        req: http.IncomingMessage,
+        res: http.ServerResponse,
+        url: URL,
+    ): Promise<void> {
+        const sid = url.searchParams.get('sessionId') ?? ''
+        const client = this.legacySseClients.get(sid)
+        if (!client) {
+            this.writeJson(res, 404, { error: 'Unknown or closed SSE sessionId' })
+            return
+        }
+
+        if (!isJsonContentType(readHeader(req, 'content-type'))) {
+            this.writeJson(res, 415, { error: 'Unsupported Media Type: Content-Type must be application/json' })
+            return
+        }
+
+        const parsed = await this.readAndParseBody(req, res, false)
+        if (!parsed.ok) {
+            return
+        }
+        const body = parsed.body
+        if (Array.isArray(body) && body.length === 0) {
+            this.writeJson(res, 400, { error: 'Invalid Request: empty JSON-RPC batch' })
+            return
+        }
+
+        const messages = Array.isArray(body) ? body : [body]
+        for (const msg of messages) {
+            const response = await this.protocol.handleRequest(msg)
+            if (response !== null && !client.res.writableEnded) {
+                client.res.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`)
+            }
+        }
+        res.writeHead(202)
+        res.end('Accepted')
+    }
+
+    private async readAndParseBody (
+        req: http.IncomingMessage,
+        res: http.ServerResponse,
+        jsonRpcFormat: boolean,
+    ): Promise<{ ok: true, body: unknown } | { ok: false }> {
+        try {
+            const body = await readJsonBody(req)
+            return { ok: true, body }
+        } catch (err) {
+            if (err instanceof PayloadTooLargeError) {
+                res.setHeader('Connection', 'close')
+                this.writeJson(res, 413, { error: err.message }, () => req.destroy())
+                return { ok: false }
+            }
+            if (err instanceof RequestAbortedError) {
+                if (!res.writableEnded) {
+                    res.end()
+                }
+                return { ok: false }
+            }
+            if (jsonRpcFormat) {
+                this.writeJson(res, 400, {
+                    jsonrpc: '2.0',
+                    id: null,
+                    error: { code: -32700, message: `Parse error: ${(err as Error).message}` },
+                })
+            } else {
+                this.writeJson(res, 400, { error: `Invalid JSON: ${(err as Error).message}` })
+            }
+            return { ok: false }
+        }
+    }
+
+    private createSseClient (id: string, res: http.ServerResponse, onClose: () => void): SseClient {
+        const keepAlive = setInterval(() => {
+            if (!res.writableEnded) {
+                res.write(': keepalive\n\n')
+            }
+        }, SSE_KEEPALIVE_MS)
+        if (typeof keepAlive.unref === 'function') {
+            keepAlive.unref()
+        }
+        const client: SseClient = { id, res, keepAlive }
+        res.on('close', () => {
+            clearInterval(keepAlive)
+            onClose()
+        })
+        return client
+    }
+
+    private closeSseClient (client: SseClient): void {
+        clearInterval(client.keepAlive)
+        if (!client.res.writableEnded) {
+            client.res.end()
+        }
+    }
+
+    private isAuthorized (req: http.IncomingMessage): boolean {
+        const token = (this.options.authToken ?? '').trim()
+        if (!token) {
+            return true
+        }
+        const header = readHeader(req, 'authorization') ?? ''
+        if (!header.startsWith('Bearer ')) {
+            return false
+        }
+        const provided = createHash('sha256').update(header.slice('Bearer '.length).trim(), 'utf8').digest()
+        const expected = createHash('sha256').update(token, 'utf8').digest()
+        return timingSafeEqual(provided, expected)
+    }
+
+    private writeJson (
+        res: http.ServerResponse,
+        statusCode: number,
+        body: unknown,
+        onFinish?: () => void,
+    ): void {
+        const text = JSON.stringify(body)
+        res.writeHead(statusCode, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Length': Buffer.byteLength(text),
+        })
+        res.end(text, onFinish)
+    }
+
+    private buildStatus (state: McpServerState, error: string | null): McpServerStatus {
+        const base = `http://${LOOPBACK_HOST}:${this.options.port}`
+        return {
+            state,
+            host: LOOPBACK_HOST,
+            port: this.options.port,
+            mcpUrl: `${base}/mcp`,
+            sseUrl: this.options.enableLegacySse ? `${base}/sse` : null,
+            activeSessions: this.sessions.size + this.legacySseClients.size,
+            error,
+        }
+    }
+
+    private updateStatus (state: McpServerState, error: string | null): void {
+        this.status = this.buildStatus(state, error)
+        const snap = this.getStatus()
+        for (const listener of this.listeners) {
+            listener(snap)
+        }
+    }
+}
+
+export function isAllowedLoopbackOrigin (origin: string | undefined): boolean {
+    if (!origin) {
+        return true
+    }
+    if (origin === 'null') {
+        return false
+    }
+    try {
+        const parsed = new URL(origin)
+        const host = parsed.hostname.toLowerCase()
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+            && (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1')
+    } catch {
+        return false
+    }
+}
+
+export function isAllowedLoopbackHost (hostHeader: string | undefined, expectedPort: number): boolean {
+    if (!hostHeader) {
+        return true
+    }
+    const raw = hostHeader.trim().toLowerCase()
+    if (!raw) {
+        return false
+    }
+    try {
+        const parsed = new URL(`http://${raw}`)
+        const hostname = parsed.hostname
+        const allowedHost = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]' || hostname === '::1'
+        if (!allowedHost) {
+            return false
+        }
+        if (parsed.port && expectedPort > 0 && Number.parseInt(parsed.port, 10) !== expectedPort) {
+            return false
+        }
+        return true
+    } catch {
+        return false
+    }
+}
+
+function isJsonContentType (contentType: string | undefined): boolean {
+    if (!contentType) {
+        return false
+    }
+    const mediaType = contentType.split(';')[0]?.trim().toLowerCase()
+    return mediaType === 'application/json' || Boolean(mediaType?.endsWith('+json'))
+}
+
+function validatePort (port: number): number {
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        return 14232
+    }
+    return port
+}
+
+function readHeader (req: http.IncomingMessage, name: string): string | undefined {
+    const val = req.headers[name.toLowerCase()]
+    return Array.isArray(val) ? val[0] : val
+}
+
+class PayloadTooLargeError extends Error {}
+class RequestAbortedError extends Error {}
+
+function readJsonBody (req: http.IncomingMessage): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+        const chunks: Buffer[] = []
+        let total = 0
+        let settled = false
+        let overflowed = false
+
+        const finishResolve = (val: unknown): void => {
+            if (!settled) {
+                settled = true
+                resolve(val)
+            }
+        }
+        const finishReject = (err: Error): void => {
+            if (!settled) {
+                settled = true
+                reject(err)
+            }
+        }
+
+        req.on('data', (chunk: Buffer) => {
+            if (overflowed || settled) {
+                return
+            }
+            total += chunk.length
+            if (total > MAX_BODY_BYTES) {
+                overflowed = true
+                chunks.length = 0
+                req.pause()
+                finishReject(new PayloadTooLargeError(`Request body exceeded ${MAX_BODY_BYTES} bytes`))
+                return
+            }
+            chunks.push(chunk)
+        })
+        req.on('end', () => {
+            if (overflowed || settled) {
+                return
+            }
+            const raw = Buffer.concat(chunks).toString('utf8').trim()
+            if (!raw) {
+                finishResolve({})
+                return
+            }
+            try {
+                finishResolve(JSON.parse(raw))
+            } catch (err) {
+                finishReject(err as Error)
+            }
+        })
+        req.on('aborted', () => finishReject(new RequestAbortedError('Request aborted')))
+        req.on('close', () => {
+            if (!settled && !req.complete) {
+                finishReject(new RequestAbortedError('Connection closed before body completed'))
+            }
+        })
+        req.on('error', (err) => finishReject(err))
+    })
+}

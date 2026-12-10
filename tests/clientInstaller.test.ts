@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import test from 'node:test'
+import {
+    inspectMcpClients,
+    installAllDetectedMcpClients,
+    installMcpClient,
+    McpClientId,
+    uninstallMcpClient,
+} from '../src/mcp/clientInstaller'
+
+function createTempEnv (t: test.TestContext) {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-space-mcp-inst-'))
+    const binDir = path.join(homeDir, 'bin')
+    fs.mkdirSync(binDir, { recursive: true })
+    t.after(() => {
+        fs.rmSync(homeDir, { recursive: true, force: true })
+    })
+    return {
+        homeDir,
+        binDir,
+        env: {
+            homeDir,
+            platform: 'darwin' as const,
+            pathEnv: binDir,
+        },
+    }
+}
+
+test('installMcpClient writes exact schemas for all 6 clients while preserving existing entries', (t) => {
+    const { homeDir, env } = createTempEnv(t)
+
+    // Pre-populate Claude Code, Codex TOML, and Antigravity with existing user data.
+    fs.writeFileSync(path.join(homeDir, '.claude.json'), JSON.stringify({
+        theme: 'dark',
+        mcpServers: { existing: { type: 'http', url: 'http://127.0.0.1:9999/mcp' } },
+    }, null, 2))
+    fs.mkdirSync(path.join(homeDir, '.codex'), { recursive: true })
+    fs.writeFileSync(path.join(homeDir, '.codex', 'config.toml'), [
+        '# user comment',
+        'model = "gpt-5"',
+        '',
+        '[mcp_servers.other]',
+        'url = "http://127.0.0.1:8888/mcp"',
+        '',
+    ].join('\n'))
+    fs.mkdirSync(path.join(homeDir, '.gemini', 'config'), { recursive: true })
+    fs.writeFileSync(path.join(homeDir, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({
+        mcpServers: { keepme: { url: 'http://127.0.0.1:7777/mcp' } },
+    }, null, 2))
+
+    const target = { port: 14232, authToken: '' }
+    const allIds: McpClientId[] = ['claude-code', 'codex', 'agy', 'cursor', 'windsurf', 'vscode']
+    for (const id of allIds) {
+        const res = installMcpClient(id, target, env)
+        assert.equal(res.state, 'installed', `${id} should be installed`)
+        assert.equal(res.installedUrl, 'http://127.0.0.1:14232/mcp')
+    }
+
+    const claudeDoc = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude.json'), 'utf8'))
+    assert.equal(claudeDoc.theme, 'dark')
+    assert.equal(claudeDoc.mcpServers.existing.url, 'http://127.0.0.1:9999/mcp')
+    assert.deepEqual(claudeDoc.mcpServers['tabby-space'], { type: 'http', url: 'http://127.0.0.1:14232/mcp' })
+
+    const codexToml = fs.readFileSync(path.join(homeDir, '.codex', 'config.toml'), 'utf8')
+    assert.match(codexToml, /# user comment/)
+    assert.match(codexToml, /\[mcp_servers\.other\]/)
+    assert.match(codexToml, /\[mcp_servers\.tabby-space\]\nurl = "http:\/\/127\.0\.0\.1:14232\/mcp"/)
+
+    const agyDoc = JSON.parse(fs.readFileSync(path.join(homeDir, '.gemini', 'config', 'mcp_config.json'), 'utf8'))
+    assert.equal(agyDoc.mcpServers.keepme.url, 'http://127.0.0.1:7777/mcp')
+    assert.deepEqual(agyDoc.mcpServers['tabby-space'], { serverUrl: 'http://127.0.0.1:14232/mcp' })
+
+    const windsurfDoc = JSON.parse(fs.readFileSync(path.join(homeDir, '.codeium', 'windsurf', 'mcp_config.json'), 'utf8'))
+    assert.deepEqual(windsurfDoc.mcpServers['tabby-space'], { serverUrl: 'http://127.0.0.1:14232/mcp' })
+
+    const vscodeDoc = JSON.parse(fs.readFileSync(
+        path.join(homeDir, 'Library', 'Application Support', 'Code', 'User', 'mcp.json'),
+        'utf8',
+    ))
+    assert.deepEqual(vscodeDoc.servers['tabby-space'], { type: 'http', url: 'http://127.0.0.1:14232/mcp' })
+})
+
+test('detects port/token drift as outdated, updates cleanly, and uninstalls without harming siblings', (t) => {
+    const { homeDir, env } = createTempEnv(t)
+
+    installMcpClient('codex', { port: 14232 }, env)
+    installMcpClient('agy', { port: 14232 }, env)
+
+    // Changing port or adding auth token flags clients as outdated.
+    const nextTarget = { port: 15555, authToken: 'demo-local-value' }
+    const statuses = inspectMcpClients(nextTarget, env)
+    assert.equal(statuses.find(s => s.id === 'codex')?.state, 'outdated')
+    assert.equal(statuses.find(s => s.id === 'agy')?.state, 'outdated')
+
+    const updatedCodex = installMcpClient('codex', nextTarget, env)
+    const updatedAgy = installMcpClient('agy', nextTarget, env)
+    assert.equal(updatedCodex.state, 'installed')
+    assert.equal(updatedAgy.state, 'installed')
+
+    const codexRaw = fs.readFileSync(path.join(homeDir, '.codex', 'config.toml'), 'utf8')
+    assert.match(codexRaw, /\[mcp_servers\.tabby-space\.http_headers\]\nAuthorization = "Bearer demo-local-value"/)
+
+    // Append a TOML array-of-tables block right after tabby-space and ensure uninstall preserves it.
+    fs.appendFileSync(path.join(homeDir, '.codex', 'config.toml'), '\n[[profiles]]\nname = "keep"\n')
+
+    // Uninstall removes only tabby-space cleanly.
+    assert.equal(uninstallMcpClient('codex', nextTarget, env).state, 'not_installed')
+    assert.equal(uninstallMcpClient('agy', nextTarget, env).state, 'not_installed')
+    const codexAfterUninstall = fs.readFileSync(path.join(homeDir, '.codex', 'config.toml'), 'utf8')
+    assert.doesNotMatch(codexAfterUninstall, /tabby-space/)
+    assert.match(codexAfterUninstall, /\[\[profiles\]\]\nname = "keep"/)
+})
+
+test('installAllDetectedMcpClients targets only detected clients and fails closed on broken JSON', (t) => {
+    const { homeDir, binDir, env } = createTempEnv(t)
+
+    // Simulate Claude CLI in PATH + Antigravity app dir + Cursor dir + broken Windsurf JSON.
+    fs.writeFileSync(path.join(binDir, 'claude'), '#!/bin/sh\n', { mode: 0o755 })
+    fs.mkdirSync(path.join(homeDir, '.gemini', 'antigravity'), { recursive: true })
+    fs.mkdirSync(path.join(homeDir, '.cursor'), { recursive: true })
+    fs.mkdirSync(path.join(homeDir, '.codeium', 'windsurf'), { recursive: true })
+    fs.writeFileSync(path.join(homeDir, '.codeium', 'windsurf', 'mcp_config.json'), '{broken json')
+
+    const result = installAllDetectedMcpClients({ port: 14232 }, env)
+    assert.ok(result.installed.includes('claude-code'))
+    assert.ok(result.installed.includes('agy'))
+    assert.ok(result.installed.includes('cursor'))
+    assert.equal(result.installed.includes('vscode'), false)
+    assert.equal(result.failed.length, 1)
+    assert.equal(result.failed[0].id, 'windsurf')
+    // Corrupted user file must remain untouched.
+    assert.equal(fs.readFileSync(path.join(homeDir, '.codeium', 'windsurf', 'mcp_config.json'), 'utf8'), '{broken json')
+
+    // Legacy Antigravity entries using 'url' instead of 'serverUrl' are also recognized as installed.
+    fs.writeFileSync(path.join(homeDir, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({
+        mcpServers: { 'tabby-space': { url: 'http://127.0.0.1:14232/mcp' } },
+    }, null, 2))
+    const agyStatus = inspectMcpClients({ port: 14232 }, env).find(item => item.id === 'agy')
+    assert.equal(agyStatus?.state, 'installed')
+})

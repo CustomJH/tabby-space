@@ -1,0 +1,1497 @@
+import { Component, NgZone, OnDestroy, OnInit } from '@angular/core'
+import { Subscription } from 'rxjs'
+import { NotificationsService } from 'tabby-core'
+import { TabbySpaceBridge } from '../adapters/tabbyBridge'
+import { exportLocaleTemplate, MessageKey, parseCustomLocalePatch } from '../i18n'
+import {
+    inspectMcpClients,
+    installAllDetectedMcpClients,
+    installMcpClient,
+    McpClientId,
+    McpClientStatus,
+    uninstallMcpClient,
+} from '../mcp/clientInstaller'
+import { McpServerStatus } from '../mcp/httpServer'
+import {
+    ApprovalMode,
+    DEFAULT_MCP_PORT,
+    DEFAULT_USER_SPACE_ID,
+    parseMcpPort,
+    SPACE_COLOR_PALETTE,
+    SpaceRecord,
+    TabbySpaceConfig,
+} from '../types'
+import { ResolvedThemePalette } from './themeSync'
+
+type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
+
+@Component({
+    selector: 'tabby-space-settings-tab',
+    template: `
+        <div class="ts-settings">
+            <header class="ts-settings-head">
+                <div>
+                    <h3 class="ts-settings-title">Spaces &amp; MCP</h3>
+                    <p class="ts-settings-sub">{{ t('settings.subtitle') }}</p>
+                </div>
+                <div class="ts-server-badge" [ngClass]="statusClass">
+                    <span class="ts-status-sq"></span>
+                    <span>{{ statusLabel }}</span>
+                    <span *ngIf="mcpStatus.state === 'running'" class="ts-mono">:{{ mcpStatus.port }}</span>
+                </div>
+            </header>
+
+            <section class="ts-section">
+                <div class="ts-section-head">
+                    <h5 class="ts-section-title">{{ t('settings.sec1Title') }}</h5>
+                    <div class="ts-section-actions">
+                        <span class="ts-mono ts-muted" *ngIf="mcpStatus.state === 'running'">{{ mcpStatus.mcpUrl }}</span>
+                        <span class="ts-muted" *ngIf="mcpStatus.state !== 'running'">{{ t('mcp.loopbackOnly') }}</span>
+                        <button type="button" class="ts-s-btn" (click)="restartServer()">{{ t('mcp.restart') }}</button>
+                    </div>
+                </div>
+                <div *ngIf="mcpStatus.error" class="ts-error-bar">{{ mcpStatus.error }}</div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.mcpEnabled') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.mcpEnabledDesc') }}</div>
+                    </div>
+                    <label class="ts-switch">
+                        <input
+                            type="checkbox"
+                            role="switch"
+                            class="ts-switch-input"
+                            [attr.aria-label]="t('settings.mcpEnabled')"
+                            [(ngModel)]="cfg.mcpEnabled"
+                            (ngModelChange)="save(true)"
+                        />
+                        <span class="ts-switch-track" aria-hidden="true">
+                            <span class="ts-switch-thumb"></span>
+                        </span>
+                    </label>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.mcpPort') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.mcpPortDesc') }}</div>
+                        <div *ngIf="portError" class="ts-client-err">{{ portError }}</div>
+                    </div>
+                    <div class="ts-inline-actions">
+                        <input
+                            type="text"
+                            inputmode="numeric"
+                            class="ts-field ts-field-num ts-mono"
+                            [attr.aria-label]="t('settings.mcpPort')"
+                            [(ngModel)]="portDraft"
+                            (input)="onPortInput()"
+                            (keydown.enter)="applyPort()"
+                        />
+                        <button
+                            type="button"
+                            class="ts-s-btn ts-s-btn-primary"
+                            [disabled]="!portChanged"
+                            (click)="applyPort()"
+                        >
+                            {{ t('common.apply') }}
+                        </button>
+                        <button
+                            *ngIf="canResetPort"
+                            type="button"
+                            class="ts-s-btn"
+                            (click)="resetPort()"
+                        >
+                            {{ t('common.reset') }}
+                        </button>
+                    </div>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.legacySse') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.legacySseDesc') }}</div>
+                    </div>
+                    <label class="ts-switch">
+                        <input
+                            type="checkbox"
+                            role="switch"
+                            class="ts-switch-input"
+                            [attr.aria-label]="t('settings.legacySse')"
+                            [(ngModel)]="cfg.mcpEnableLegacySse"
+                            (ngModelChange)="save(true)"
+                        />
+                        <span class="ts-switch-track" aria-hidden="true">
+                            <span class="ts-switch-thumb"></span>
+                        </span>
+                    </label>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.authToken') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.authTokenDesc') }}</div>
+                    </div>
+                    <input
+                        type="password"
+                        class="ts-field ts-field-token"
+                        [placeholder]="t('settings.optionalPlaceholder')"
+                        [(ngModel)]="cfg.mcpAuthToken"
+                        (change)="save(true)"
+                    />
+                </div>
+            </section>
+
+            <section class="ts-section">
+                <div class="ts-section-head">
+                    <h5 class="ts-section-title">{{ t('settings.sec2Title') }}</h5>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.approvalMode') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.approvalModeDesc') }}</div>
+                    </div>
+                    <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.approvalMode')">
+                        <label class="ts-seg-opt" [class.is-active]="cfg.approvalMode === 'auto'">
+                            <input type="radio" name="tsApprovalMode" value="auto" [(ngModel)]="cfg.approvalMode" (ngModelChange)="save(false)" />
+                            <span>{{ t('approval.modeAuto') }}</span>
+                        </label>
+                        <label class="ts-seg-opt" [class.is-active]="cfg.approvalMode === 'approve'">
+                            <input type="radio" name="tsApprovalMode" value="approve" [(ngModel)]="cfg.approvalMode" (ngModelChange)="save(false)" />
+                            <span>{{ t('approval.modeApprove') }}</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="ts-spec-row" *ngIf="cfg.approvalMode === 'approve'">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.approvalTimeout') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.approvalTimeoutDesc') }}</div>
+                    </div>
+                    <input
+                        type="number"
+                        class="ts-field ts-field-num ts-mono"
+                        min="10"
+                        max="600"
+                        [(ngModel)]="cfg.approvalTimeoutSec"
+                        (change)="save(false)"
+                    />
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.autoTakeover') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.autoTakeoverDesc') }}</div>
+                    </div>
+                    <label class="ts-switch">
+                        <input
+                            type="checkbox"
+                            role="switch"
+                            class="ts-switch-input"
+                            [attr.aria-label]="t('settings.autoTakeover')"
+                            [(ngModel)]="cfg.autoTakeoverOnUserInput"
+                            (ngModelChange)="save(false)"
+                        />
+                        <span class="ts-switch-track" aria-hidden="true">
+                            <span class="ts-switch-thumb"></span>
+                        </span>
+                    </label>
+                </div>
+            </section>
+
+            <section class="ts-section">
+                <div class="ts-section-head">
+                    <h5 class="ts-section-title">{{ t('settings.sec3Title') }}</h5>
+                    <span class="ts-mono ts-muted">{{ t('settings.spaceCount', { count: userSpaces.length }) }}</span>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.language') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.languageDesc') }}</div>
+                    </div>
+                    <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.language')">
+                        <label class="ts-seg-opt" [class.is-active]="cfg.language === 'auto'">
+                            <input type="radio" name="tsLanguage" value="auto" [(ngModel)]="cfg.language" (ngModelChange)="save(false)" />
+                            <span>{{ t('settings.langAuto') }}</span>
+                        </label>
+                        <label class="ts-seg-opt" [class.is-active]="cfg.language === 'ko'">
+                            <input type="radio" name="tsLanguage" value="ko" [(ngModel)]="cfg.language" (ngModelChange)="save(false)" />
+                            <span>{{ t('settings.langKo') }}</span>
+                        </label>
+                        <label class="ts-seg-opt" [class.is-active]="cfg.language === 'en'">
+                            <input type="radio" name="tsLanguage" value="en" [(ngModel)]="cfg.language" (ngModelChange)="save(false)" />
+                            <span>{{ t('settings.langEn') }}</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="ts-spec-row ts-spec-row-stack">
+                    <div class="ts-spec-top-line">
+                        <div class="ts-spec-key">
+                            <div class="ts-spec-label">{{ t('settings.customLocale') }}</div>
+                            <div class="ts-spec-desc">{{ t('settings.customLocaleDesc') }}</div>
+                            <div class="ts-theme-meta">
+                                <span class="ts-mono ts-muted">{{ customPatchStatusLabel }}</span>
+                            </div>
+                        </div>
+                        <div class="ts-inline-actions">
+                            <button type="button" class="ts-s-btn" (click)="copyLocaleTemplate()">{{ t('settings.copyTemplate') }}</button>
+                            <label class="ts-s-btn ts-file-btn">
+                                <span>{{ t('settings.importJson') }}</span>
+                                <input type="file" accept=".json,application/json" (change)="importLocaleFile($event)" hidden />
+                            </label>
+                            <button type="button" class="ts-s-btn" (click)="localeEditorOpen = !localeEditorOpen">
+                                {{ localeEditorOpen ? t('common.close') : t('common.edit') }}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div *ngIf="localeEditorOpen" class="ts-locale-editor">
+                        <textarea
+                            class="ts-textarea ts-mono"
+                            rows="6"
+                            [placeholder]="t('settings.customLocalePlaceholder')"
+                            [(ngModel)]="customLocaleDraft"
+                        ></textarea>
+                        <div *ngIf="customLocaleError" class="ts-error-bar">{{ customLocaleError }}</div>
+                        <div class="ts-locale-actions">
+                            <button type="button" class="ts-s-btn ts-s-btn-danger" (click)="resetCustomLocale()">
+                                {{ t('common.reset') }}
+                            </button>
+                            <button type="button" class="ts-s-btn ts-s-btn-primary" (click)="applyCustomLocale()">
+                                {{ t('common.apply') }}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.colorSync') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.colorSyncDesc') }}</div>
+                        <div class="ts-theme-meta" *ngIf="cfg.syncColorScheme">
+                            <span class="ts-theme-swatches" *ngIf="activeThemePreview">
+                                <span class="ts-theme-chip" [style.background]="activeThemePreview.canvas"></span>
+                                <span class="ts-theme-chip" [style.background]="activeThemePreview.surface"></span>
+                                <span class="ts-theme-chip" [style.background]="activeThemePreview.ink"></span>
+                                <span class="ts-theme-chip" [style.background]="activeThemePreview.accent"></span>
+                            </span>
+                            <span class="ts-mono ts-muted">{{ t('settings.colorSyncApplied', { scheme: activeSchemeName }) }}</span>
+                        </div>
+                    </div>
+                    <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.colorSync')">
+                        <label class="ts-seg-opt" [class.is-active]="cfg.syncColorScheme">
+                            <input
+                                type="radio"
+                                name="tsColorSync"
+                                [checked]="cfg.syncColorScheme"
+                                (change)="setBoolean('syncColorScheme', true)"
+                            />
+                            <span>{{ t('settings.colorSyncOn') }}</span>
+                        </label>
+                        <label class="ts-seg-opt" [class.is-active]="!cfg.syncColorScheme">
+                            <input
+                                type="radio"
+                                name="tsColorSync"
+                                [checked]="!cfg.syncColorScheme"
+                                (change)="setBoolean('syncColorScheme', false)"
+                            />
+                            <span>{{ t('settings.colorSyncOff') }}</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.promptCreate') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.promptCreateDesc') }}</div>
+                    </div>
+                    <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.promptCreate')">
+                        <label class="ts-seg-opt" [class.is-active]="!cfg.promptOnSpaceCreate">
+                            <input
+                                type="radio"
+                                name="tsPromptCreate"
+                                [checked]="!cfg.promptOnSpaceCreate"
+                                (change)="setBoolean('promptOnSpaceCreate', false)"
+                            />
+                            <span>{{ t('settings.promptCreateOff') }}</span>
+                        </label>
+                        <label class="ts-seg-opt" [class.is-active]="cfg.promptOnSpaceCreate">
+                            <input
+                                type="radio"
+                                name="tsPromptCreate"
+                                [checked]="cfg.promptOnSpaceCreate"
+                                (change)="setBoolean('promptOnSpaceCreate', true)"
+                            />
+                            <span>{{ t('settings.promptCreateOn') }}</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.persistSpaces') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.persistSpacesDesc') }}</div>
+                    </div>
+                    <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.persistSpaces')">
+                        <label class="ts-seg-opt" [class.is-active]="!cfg.persistSpacesOnExit">
+                            <input
+                                type="radio"
+                                name="tsPersistSpaces"
+                                [checked]="!cfg.persistSpacesOnExit"
+                                (change)="setBoolean('persistSpacesOnExit', false)"
+                            />
+                            <span>{{ t('settings.persistSpacesOff') }}</span>
+                        </label>
+                        <label class="ts-seg-opt" [class.is-active]="cfg.persistSpacesOnExit">
+                            <input
+                                type="radio"
+                                name="tsPersistSpaces"
+                                [checked]="cfg.persistSpacesOnExit"
+                                (change)="setBoolean('persistSpacesOnExit', true)"
+                            />
+                            <span>{{ t('settings.persistSpacesOn') }}</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.railVisible') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.railVisibleDesc') }}</div>
+                    </div>
+                    <label class="ts-switch">
+                        <input
+                            type="checkbox"
+                            role="switch"
+                            class="ts-switch-input"
+                            [attr.aria-label]="t('settings.railVisible')"
+                            [(ngModel)]="cfg.railVisible"
+                            (ngModelChange)="save(false)"
+                        />
+                        <span class="ts-switch-track" aria-hidden="true">
+                            <span class="ts-switch-thumb"></span>
+                        </span>
+                    </label>
+                </div>
+
+                <div class="ts-spec-row" *ngIf="cfg.railVisible">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.railPosition') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.railPositionDesc') }}</div>
+                    </div>
+                    <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.railPosition')">
+                        <label class="ts-seg-opt" [class.is-active]="cfg.railPosition === 'left'">
+                            <input type="radio" name="tsRailPos" value="left" [(ngModel)]="cfg.railPosition" (ngModelChange)="save(false)" />
+                            <span>{{ t('common.left') }}</span>
+                        </label>
+                        <label class="ts-seg-opt" [class.is-active]="cfg.railPosition === 'right'">
+                            <input type="radio" name="tsRailPos" value="right" [(ngModel)]="cfg.railPosition" (ngModelChange)="save(false)" />
+                            <span>{{ t('common.right') }}</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="ts-add-row">
+                    <input
+                        type="text"
+                        class="ts-field ts-field-grow"
+                        [placeholder]="t('settings.newSpacePlaceholder')"
+                        [(ngModel)]="newSpaceName"
+                        (keydown.enter)="addUserSpace()"
+                    />
+                    <button type="button" class="ts-s-btn ts-s-btn-primary" (click)="addUserSpace()">{{ t('common.add') }}</button>
+                </div>
+
+                <div class="ts-space-table">
+                    <div *ngFor="let space of userSpaces" class="ts-space-row">
+                        <div class="ts-space-left">
+                            <span class="ts-color-bar" [style.background]="space.color"></span>
+                            <span class="ts-space-name">{{ space.name }}</span>
+                            <span class="ts-space-id ts-mono">{{ space.id }}</span>
+                        </div>
+                        <span *ngIf="space.id === defaultSpaceId" class="ts-muted ts-mono">DEFAULT</span>
+                        <button
+                            *ngIf="space.id !== defaultSpaceId"
+                            type="button"
+                            class="ts-s-btn ts-s-btn-danger"
+                            (click)="removeUserSpace(space.id)"
+                        >
+                            {{ t('common.delete') }}
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <section class="ts-section">
+                <div class="ts-section-head">
+                    <h5 class="ts-section-title">{{ t('settings.sec4Title') }}</h5>
+                    <div class="ts-section-actions">
+                        <button
+                            type="button"
+                            class="ts-s-btn ts-s-btn-primary"
+                            [disabled]="pendingDetectedCount === 0"
+                            (click)="installAllDetected()"
+                        >
+                            {{ pendingDetectedCount > 0
+                                ? t('settings.installAllDetected', { count: pendingDetectedCount })
+                                : t('settings.allDetectedSynced') }}
+                        </button>
+                        <button type="button" class="ts-s-btn" (click)="refreshMcpClients()">
+                            {{ t('settings.refreshClients') }}
+                        </button>
+                    </div>
+                </div>
+
+                <div class="ts-spec-desc ts-sec4-desc">{{ t('settings.sec4Desc') }}</div>
+
+                <div class="ts-client-table">
+                    <div *ngFor="let client of mcpClients" class="ts-client-row">
+                        <div class="ts-client-info">
+                            <div class="ts-client-title-line">
+                                <span class="ts-space-name">{{ client.name }}</span>
+                                <span class="ts-client-tag ts-mono" [class.is-detected]="client.detected">
+                                    {{ client.detected ? t('settings.clientDetected') : t('settings.clientNotDetected') }}
+                                </span>
+                                <span class="ts-client-state" [ngClass]="clientStateClass(client)">
+                                    {{ clientStateLabel(client) }}
+                                </span>
+                            </div>
+                            <div class="ts-client-path ts-mono">{{ client.displayPath }}</div>
+                            <div *ngIf="client.error" class="ts-client-err">{{ client.error }}</div>
+                        </div>
+                        <div class="ts-inline-actions">
+                            <button
+                                *ngIf="client.state !== 'installed'"
+                                type="button"
+                                class="ts-s-btn ts-s-btn-primary"
+                                (click)="installOneClient(client)"
+                            >
+                                {{ client.state === 'outdated' ? t('settings.clientUpdateBtn') : t('settings.clientInstallBtn') }}
+                            </button>
+                            <button
+                                *ngIf="client.state === 'installed' || client.state === 'outdated'"
+                                type="button"
+                                class="ts-s-btn ts-s-btn-danger"
+                                (click)="removeOneClient(client)"
+                            >
+                                {{ t('settings.clientRemoveBtn') }}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="ts-manual-wrap">
+                    <button
+                        type="button"
+                        class="ts-s-btn"
+                        (click)="manualSnippetsOpen = !manualSnippetsOpen"
+                    >
+                        {{ t('settings.manualSnippetsToggle') }}
+                    </button>
+
+                    <div *ngIf="manualSnippetsOpen" class="ts-manual-body">
+                        <div class="ts-snippet-tabs" role="tablist" [attr.aria-label]="t('settings.snippetTabsAria')">
+                            <button
+                                type="button"
+                                role="tab"
+                                class="ts-tab-btn"
+                                [class.is-active]="activeSnippet === 'claude'"
+                                [attr.aria-selected]="activeSnippet === 'claude'"
+                                (click)="selectSnippet('claude')"
+                            >
+                                Claude Code
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                class="ts-tab-btn"
+                                [class.is-active]="activeSnippet === 'codex'"
+                                [attr.aria-selected]="activeSnippet === 'codex'"
+                                (click)="selectSnippet('codex')"
+                            >
+                                Codex CLI
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                class="ts-tab-btn"
+                                [class.is-active]="activeSnippet === 'agy'"
+                                [attr.aria-selected]="activeSnippet === 'agy'"
+                                (click)="selectSnippet('agy')"
+                            >
+                                Antigravity
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                class="ts-tab-btn"
+                                [class.is-active]="activeSnippet === 'json'"
+                                [attr.aria-selected]="activeSnippet === 'json'"
+                                (click)="selectSnippet('json')"
+                            >
+                                MCP JSON
+                            </button>
+                        </div>
+
+                        <div class="ts-snippet-box">
+                            <div class="ts-snippet-bar">
+                                <span class="ts-muted">{{ activeSnippetLabel }}</span>
+                                <button
+                                    type="button"
+                                    class="ts-s-btn"
+                                    [class.is-copied]="copied"
+                                    (click)="copyActiveSnippet()"
+                                >
+                                    {{ copied ? t('common.copied') : t('common.copy') }}
+                                </button>
+                            </div>
+                            <pre class="ts-code ts-mono">{{ activeSnippetText }}</pre>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </div>
+    `,
+    styles: [`
+        .ts-settings {
+            max-width: 820px;
+            padding-bottom: 40px;
+            display: flex;
+            flex-direction: column;
+            gap: 24px;
+            color: var(--ts-ink-primary, #E7EDF3);
+            color-scheme: var(--ts-color-scheme, dark);
+            font-family: var(--ts-font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Pretendard', system-ui, sans-serif);
+        }
+        .ts-mono {
+            font-family: var(--ts-font-mono, 'JetBrains Mono', 'SF Mono', Menlo, monospace);
+            font-variant-numeric: tabular-nums;
+        }
+        .ts-muted {
+            font-size: 12px;
+            color: var(--ts-ink-secondary, #9AA8B5);
+        }
+        .ts-settings-head {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 10px 16px;
+            flex-wrap: wrap;
+            padding-bottom: 14px;
+            border-bottom: 1px solid var(--ts-rule, #2C3741);
+        }
+        .ts-settings-head > div:first-child {
+            flex: 1 1 240px;
+            min-width: 0;
+        }
+        .ts-settings-title {
+            margin: 0 0 4px;
+            font-size: 18px;
+            font-weight: 600;
+            color: var(--ts-ink-primary, #E7EDF3);
+        }
+        .ts-settings-sub {
+            margin: 0;
+            font-size: 12.5px;
+            color: var(--ts-ink-secondary, #9AA8B5);
+        }
+        .ts-server-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            height: 28px;
+            padding: 0 10px;
+            border-radius: 2px;
+            border: 1px solid var(--ts-rule, #2C3741);
+            background-color: var(--ts-bg-surface, #10161B);
+            color: var(--ts-ink-secondary, #9AA8B5);
+            font-size: 12px;
+            font-weight: 600;
+            white-space: nowrap;
+            flex: 0 0 auto;
+        }
+        .ts-status-sq {
+            width: 7px;
+            height: 7px;
+            background-color: var(--ts-ink-muted, #6C7B88);
+        }
+        .ts-server-badge.is-live {
+            border-color: var(--ts-state-ok, #76C9A1);
+            color: var(--ts-state-ok, #76C9A1);
+        }
+        .ts-server-badge.is-live .ts-status-sq { background-color: var(--ts-state-ok, #76C9A1); }
+        .ts-server-badge.is-warn {
+            border-color: var(--ts-state-wait, #F4BA59);
+            color: var(--ts-state-wait, #F4BA59);
+        }
+        .ts-server-badge.is-warn .ts-status-sq { background-color: var(--ts-state-wait, #F4BA59); }
+        .ts-server-badge.is-err {
+            border-color: var(--ts-state-err, #FF827B);
+            color: var(--ts-state-err, #FF827B);
+        }
+        .ts-server-badge.is-err .ts-status-sq { background-color: var(--ts-state-err, #FF827B); }
+        .ts-section {
+            display: flex;
+            flex-direction: column;
+        }
+        .ts-section-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px 12px;
+            flex-wrap: wrap;
+            padding-bottom: 10px;
+            border-bottom: 1px solid var(--ts-rule, #2C3741);
+        }
+        .ts-section-title {
+            margin: 0;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--ts-ink-primary, #E7EDF3);
+            flex: 1 1 180px;
+            min-width: 0;
+        }
+        .ts-section-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            flex: 0 0 auto;
+        }
+        .ts-error-bar {
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--ts-state-err, #FF827B);
+            background-color: var(--ts-btn-danger-bg, #2A1617);
+            color: var(--ts-state-err, #FF827B);
+            font-size: 12px;
+        }
+        .ts-spec-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px 16px;
+            flex-wrap: wrap;
+            padding: 11px 0;
+            border-bottom: 1px solid var(--ts-rule-subtle, #1C252D);
+        }
+        .ts-spec-row-stack {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 10px;
+        }
+        .ts-spec-top-line {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px 16px;
+            flex-wrap: wrap;
+        }
+        .ts-spec-key {
+            flex: 1 1 220px;
+            min-width: 0;
+        }
+        .ts-spec-label {
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--ts-ink-primary, #E7EDF3);
+        }
+        .ts-spec-desc {
+            margin-top: 2px;
+            font-size: 12px;
+            color: var(--ts-ink-secondary, #9AA8B5);
+        }
+        .ts-theme-meta {
+            margin-top: 6px;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .ts-theme-swatches {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+        }
+        .ts-theme-chip {
+            width: 11px;
+            height: 11px;
+            border: 1px solid var(--ts-rule, #2C3741);
+            display: inline-block;
+        }
+        .ts-inline-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+            flex: 0 0 auto;
+        }
+        .ts-file-btn {
+            display: inline-flex;
+            align-items: center;
+            margin: 0;
+        }
+        .ts-locale-editor {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .ts-textarea {
+            width: 100%;
+            min-height: 112px;
+            padding: 8px 10px;
+            border-radius: 2px;
+            border: 1px solid var(--ts-input-border, #6B7B89);
+            background-color: var(--ts-bg-deep, #070B0E);
+            color: var(--ts-ink-primary, #E7EDF3);
+            font-size: 12px;
+            line-height: 1.45;
+            resize: vertical;
+            box-sizing: border-box;
+            outline: none;
+        }
+        .ts-textarea:focus {
+            border-color: var(--ts-focus, #8AC7F5);
+        }
+        .ts-locale-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+        }
+        .ts-switch {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            flex: 0 0 auto;
+            cursor: pointer;
+            margin: 0;
+            user-select: none;
+        }
+        .ts-switch-input {
+            position: absolute;
+            opacity: 0;
+            width: 1px;
+            height: 1px;
+            margin: 0;
+            pointer-events: none;
+        }
+        .ts-switch-track {
+            position: relative;
+            display: inline-block;
+            width: 40px;
+            height: 22px;
+            border-radius: 2px;
+            border: 1px solid var(--ts-input-border, #6B7B89);
+            background-color: var(--ts-bg-deep, #070B0E);
+            box-sizing: border-box;
+            transition: background-color 140ms ease, border-color 140ms ease;
+        }
+        .ts-switch:hover .ts-switch-track {
+            border-color: var(--ts-ink-secondary, #9AA8B5);
+        }
+        .ts-switch-thumb {
+            position: absolute;
+            top: 3px;
+            left: 3px;
+            width: 14px;
+            height: 14px;
+            border-radius: 1px;
+            background-color: var(--ts-ink-muted, #6C7B88);
+            transition: transform 140ms ease, background-color 140ms ease;
+        }
+        .ts-switch-input:checked + .ts-switch-track {
+            background-color: var(--ts-btn-primary-bg, #162736);
+            border-color: var(--ts-state-run, #75CDF2);
+        }
+        .ts-switch-input:checked + .ts-switch-track .ts-switch-thumb {
+            transform: translateX(18px);
+            background-color: var(--ts-state-run, #75CDF2);
+        }
+        .ts-switch:hover .ts-switch-input:checked + .ts-switch-track {
+            border-color: var(--ts-focus, #8AC7F5);
+        }
+        .ts-switch-input:focus-visible + .ts-switch-track {
+            outline: 2px solid var(--ts-focus, #8AC7F5);
+            outline-offset: 2px;
+        }
+        .ts-seg-group {
+            display: inline-flex;
+            flex-wrap: wrap;
+            flex: 0 0 auto;
+            max-width: 100%;
+            border: 1px solid var(--ts-rule, #2C3741);
+            border-radius: 2px;
+            background-color: var(--ts-bg-deep, #070B0E);
+        }
+        .ts-seg-opt {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 28px;
+            padding: 0 11px;
+            margin: 0;
+            border-right: 1px solid var(--ts-rule, #2C3741);
+            font-size: 12px;
+            font-weight: 500;
+            line-height: 1;
+            color: var(--ts-ink-secondary, #9AA8B5);
+            background-color: transparent;
+            cursor: pointer;
+            white-space: nowrap;
+            flex: 0 0 auto;
+            user-select: none;
+            transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+        }
+        .ts-seg-opt:last-child { border-right: none; }
+        .ts-seg-opt:hover {
+            background-color: var(--ts-bg-surface, #10161B);
+            color: var(--ts-ink-primary, #E7EDF3);
+        }
+        .ts-seg-opt input {
+            position: absolute;
+            opacity: 0;
+            width: 1px;
+            height: 1px;
+            margin: 0;
+            pointer-events: none;
+        }
+        .ts-seg-opt.is-active {
+            background-color: var(--ts-btn-primary-bg, #162736);
+            color: var(--ts-btn-primary-ink, #E7EDF3);
+            box-shadow: inset 0 0 0 1px var(--ts-state-run, #75CDF2), inset 0 -2px 0 var(--ts-state-run, #75CDF2);
+        }
+        .ts-seg-opt:has(input:focus-visible) {
+            outline: 2px solid var(--ts-focus, #8AC7F5);
+            outline-offset: -2px;
+            z-index: 1;
+        }
+        .ts-field {
+            height: 30px;
+            padding: 0 10px;
+            border-radius: 2px;
+            border: 1px solid var(--ts-input-border, #6B7B89);
+            background-color: var(--ts-bg-surface, #10161B);
+            color: var(--ts-ink-primary, #E7EDF3);
+            font-size: 12.5px;
+            outline: none;
+            box-sizing: border-box;
+            max-width: 100%;
+            transition: border-color 120ms ease;
+        }
+        .ts-field:focus { border-color: var(--ts-focus, #8AC7F5); }
+        .ts-field-num { width: 108px; flex: 0 0 auto; }
+        .ts-field-token { width: min(240px, 100%); flex: 0 1 240px; min-width: 160px; }
+        .ts-field-grow { flex: 1 1 auto; min-width: 0; }
+        .ts-s-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 28px;
+            padding: 0 10px;
+            border-radius: 2px;
+            border: 1px solid var(--ts-rule, #2C3741);
+            background-color: var(--ts-bg-surface, #10161B);
+            color: var(--ts-ink-primary, #E7EDF3);
+            font-size: 12px;
+            font-weight: 500;
+            line-height: 1;
+            cursor: pointer;
+            white-space: nowrap;
+            flex: 0 0 auto;
+            transition: background-color 120ms ease, border-color 120ms ease;
+        }
+        .ts-s-btn:hover {
+            background-color: var(--ts-bg-elevated, #151C23);
+            border-color: var(--ts-input-border, #6B7B89);
+        }
+        .ts-s-btn-primary {
+            background-color: var(--ts-btn-primary-bg, #162736);
+            border-color: var(--ts-state-run, #75CDF2);
+            color: var(--ts-btn-primary-ink, #E7EDF3);
+        }
+        .ts-s-btn-primary:hover {
+            background-color: var(--ts-btn-primary-hover, #1D354A);
+            border-color: var(--ts-focus, #8AC7F5);
+        }
+        .ts-s-btn-danger {
+            background-color: var(--ts-btn-danger-bg, #2A1617);
+            border-color: var(--ts-state-err, #FF827B);
+            color: var(--ts-state-err, #FF827B);
+        }
+        .ts-s-btn-danger:hover {
+            background-color: var(--ts-btn-danger-hover, #381C1E);
+        }
+        .ts-s-btn:disabled {
+            opacity: 0.45;
+            cursor: default;
+        }
+        .ts-sec4-desc {
+            padding: 8px 0 6px;
+        }
+        .ts-client-table {
+            display: flex;
+            flex-direction: column;
+        }
+        .ts-client-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px 12px;
+            flex-wrap: wrap;
+            padding: 9px 0;
+            border-bottom: 1px solid var(--ts-rule-subtle, #1C252D);
+        }
+        .ts-client-info {
+            flex: 1 1 220px;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+        .ts-client-title-line {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .ts-client-tag {
+            font-size: 10px;
+            font-weight: 600;
+            line-height: 1.2;
+            padding: 1px 5px;
+            border: 1px solid var(--ts-rule, #2C3741);
+            color: var(--ts-ink-muted, #6C7B88);
+            white-space: nowrap;
+            flex: 0 0 auto;
+        }
+        .ts-client-tag.is-detected {
+            border-color: var(--ts-state-run, #75CDF2);
+            color: var(--ts-state-run, #75CDF2);
+        }
+        .ts-client-state {
+            font-size: 11.5px;
+            font-weight: 600;
+            color: var(--ts-ink-muted, #6C7B88);
+            white-space: nowrap;
+            flex: 0 0 auto;
+        }
+        .ts-client-state.is-installed { color: var(--ts-state-ok, #76C9A1); }
+        .ts-client-state.is-outdated { color: var(--ts-state-wait, #F4BA59); }
+        .ts-client-state.is-err { color: var(--ts-state-err, #FF827B); }
+        .ts-client-path {
+            font-size: 11.5px;
+            color: var(--ts-ink-secondary, #9AA8B5);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .ts-client-err {
+            font-size: 11.5px;
+            color: var(--ts-state-err, #FF827B);
+        }
+        .ts-manual-wrap {
+            margin-top: 12px;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 10px;
+        }
+        .ts-manual-body {
+            width: 100%;
+        }
+        .ts-s-btn.is-copied {
+            border-color: var(--ts-state-ok, #76C9A1);
+            color: var(--ts-state-ok, #76C9A1);
+        }
+        .ts-add-row {
+            display: flex;
+            gap: 8px;
+            padding: 12px 0;
+            border-bottom: 1px solid var(--ts-rule-subtle, #1C252D);
+        }
+        .ts-space-table {
+            display: flex;
+            flex-direction: column;
+        }
+        .ts-space-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            min-height: 36px;
+            border-bottom: 1px solid var(--ts-rule-subtle, #1C252D);
+        }
+        .ts-space-left {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+        .ts-color-bar {
+            width: 3px;
+            height: 16px;
+            flex: 0 0 3px;
+        }
+        .ts-space-name {
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--ts-ink-primary, #E7EDF3);
+        }
+        .ts-space-id {
+            font-size: 11.5px;
+            color: var(--ts-ink-muted, #6C7B88);
+        }
+        .ts-snippet-tabs {
+            display: inline-flex;
+            flex-wrap: wrap;
+            max-width: 100%;
+            border: 1px solid var(--ts-rule, #2C3741);
+            border-radius: 2px;
+            background-color: var(--ts-bg-surface, #10161B);
+        }
+        .ts-tab-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 26px;
+            padding: 0 10px;
+            border: none;
+            border-right: 1px solid var(--ts-rule, #2C3741);
+            background: transparent;
+            color: var(--ts-ink-secondary, #9AA8B5);
+            font-size: 12px;
+            font-weight: 500;
+            line-height: 1;
+            white-space: nowrap;
+            flex: 0 0 auto;
+            cursor: pointer;
+        }
+        .ts-tab-btn:last-child { border-right: none; }
+        .ts-tab-btn.is-active {
+            background-color: var(--ts-bg-elevated, #151C23);
+            color: var(--ts-ink-primary, #E7EDF3);
+            box-shadow: inset 0 -2px 0 var(--ts-state-run, #75CDF2);
+        }
+        .ts-snippet-box {
+            margin-top: 10px;
+            border: 1px solid var(--ts-rule, #2C3741);
+            background-color: var(--ts-bg-deep, #070B0E);
+        }
+        .ts-snippet-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 7px 10px;
+            border-bottom: 1px solid var(--ts-rule-subtle, #1C252D);
+            background-color: var(--ts-bg-surface, #10161B);
+        }
+        .ts-code {
+            margin: 0;
+            padding: 12px;
+            color: var(--ts-ink-primary, #E7EDF3);
+            font-size: 12px;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+    `],
+})
+export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
+    readonly defaultSpaceId = DEFAULT_USER_SPACE_ID
+    readonly defaultMcpPort = DEFAULT_MCP_PORT
+    cfg: TabbySpaceConfig
+    mcpStatus: McpServerStatus
+    userSpaces: SpaceRecord[] = []
+    newSpaceName = ''
+    portDraft = ''
+    portDirty = false
+    portError: string | null = null
+    activeSnippet: ClientSnippetTab = 'claude'
+    copied = false
+    activeSchemeName = ''
+    activeThemePreview: ResolvedThemePalette['preview'] | null = null
+    localeEditorOpen = false
+    customLocaleDraft = ''
+    customLocaleError: string | null = null
+    mcpClients: McpClientStatus[] = []
+    manualSnippetsOpen = false
+
+    private readonly subs = new Subscription()
+    private unsubMcp: (() => void) | null = null
+    private unsubSpace: (() => void) | null = null
+    private copyResetTimer: ReturnType<typeof setTimeout> | null = null
+
+    constructor (
+        private readonly bridge: TabbySpaceBridge,
+        private readonly notifications: NotificationsService,
+        private readonly zone: NgZone,
+    ) {
+        this.cfg = this.bridge.getConfig()
+        this.portDraft = String(this.cfg.mcpPort)
+        this.customLocaleDraft = this.cfg.customLocaleJson
+        this.mcpStatus = this.bridge.mcpServer.getStatus()
+        this.refreshThemeSummary()
+    }
+
+    ngOnInit (): void {
+        this.refreshSpaces()
+        this.refreshThemeSummary()
+        this.refreshMcpClients()
+        this.unsubMcp = this.bridge.mcpServer.subscribeStatus(status => {
+            this.zone.run(() => {
+                this.mcpStatus = status
+            })
+        })
+        this.unsubSpace = this.bridge.spaceManager.subscribe(() => {
+            this.zone.run(() => {
+                this.refreshSpaces()
+            })
+        })
+        this.subs.add(this.bridge.config.changed$.subscribe(() => {
+            this.zone.run(() => {
+                this.cfg = this.bridge.getConfig()
+                if (!this.portDirty) {
+                    this.portDraft = String(this.cfg.mcpPort)
+                }
+                if (!this.localeEditorOpen) {
+                    this.customLocaleDraft = this.cfg.customLocaleJson
+                }
+                this.refreshThemeSummary()
+                this.refreshMcpClients()
+            })
+        }))
+        if (this.bridge.themes?.themeChanged$) {
+            this.subs.add(this.bridge.themes.themeChanged$.subscribe(() => {
+                queueMicrotask(() => this.zone.run(() => this.refreshThemeSummary()))
+            }))
+        }
+        if (this.bridge.locale?.localeChanged$) {
+            this.subs.add(this.bridge.locale.localeChanged$.subscribe(() => {
+                this.zone.run(() => this.refreshThemeSummary())
+            }))
+        }
+    }
+
+    ngOnDestroy (): void {
+        this.subs.unsubscribe()
+        this.unsubMcp?.()
+        this.unsubSpace?.()
+        if (this.copyResetTimer) {
+            clearTimeout(this.copyResetTimer)
+            this.copyResetTimer = null
+        }
+    }
+
+    t (key: MessageKey, vars?: Record<string, string | number>): string {
+        return this.bridge.t(key, vars)
+    }
+
+    get statusLabel (): string {
+        switch (this.mcpStatus.state) {
+            case 'running': return this.t('mcp.running')
+            case 'port_in_use': return this.t('mcp.portInUse')
+            case 'error': return this.t('common.error')
+            default: return this.t('common.stopped')
+        }
+    }
+
+    get statusClass (): Record<string, boolean> {
+        return {
+            'is-live': this.mcpStatus.state === 'running',
+            'is-warn': this.mcpStatus.state === 'port_in_use',
+            'is-err': this.mcpStatus.state === 'error',
+        }
+    }
+
+    get customPatchStatusLabel (): string {
+        const parsed = this.bridge.getCustomLocalePatch()
+        if (parsed.error) {
+            return parsed.error
+        }
+        return parsed.count > 0
+            ? this.t('settings.patchApplied', { count: parsed.count })
+            : this.t('settings.patchNone')
+    }
+
+    get pendingDetectedCount (): number {
+        return this.mcpClients.filter(c => c.detected && c.state !== 'installed').length
+    }
+
+    get activeSnippetLabel (): string {
+        if (this.activeSnippet === 'claude') {
+            return this.t('settings.snippetClaude')
+        }
+        if (this.activeSnippet === 'codex') {
+            return this.t('settings.snippetCodex')
+        }
+        if (this.activeSnippet === 'agy') {
+            return this.t('settings.snippetAgy')
+        }
+        return this.t('settings.snippetJson')
+    }
+
+    get activeSnippetText (): string {
+        const url = `http://127.0.0.1:${this.cfg.mcpPort}/mcp`
+        if (this.activeSnippet === 'claude') {
+            return this.cfg.mcpAuthToken.trim()
+                ? `claude mcp add --scope user --transport http tabby-space ${url} --header "Authorization: Bearer <YOUR_TOKEN>"`
+                : `claude mcp add --scope user --transport http tabby-space ${url}`
+        }
+        if (this.activeSnippet === 'codex') {
+            return `codex mcp add tabby-space --url ${url}`
+        }
+        if (this.activeSnippet === 'agy') {
+            return this.cfg.mcpAuthToken.trim()
+                ? `agy mcp add --header "Authorization: Bearer <YOUR_TOKEN>" tabby-space ${url}`
+                : `agy mcp add tabby-space ${url}`
+        }
+        const entry: Record<string, unknown> = { type: 'http', url }
+        if (this.cfg.mcpAuthToken.trim()) {
+            entry.headers = { Authorization: 'Bearer <YOUR_TOKEN>' }
+        }
+        return JSON.stringify({ mcpServers: { 'tabby-space': entry } }, null, 2)
+    }
+
+    refreshMcpClients (): void {
+        try {
+            this.mcpClients = inspectMcpClients({
+                port: this.cfg.mcpPort,
+                authToken: this.cfg.mcpAuthToken,
+            })
+        } catch {
+            this.mcpClients = []
+        }
+    }
+
+    clientStateLabel (client: McpClientStatus): string {
+        if (client.state === 'installed') return this.t('settings.clientInstalled')
+        if (client.state === 'outdated') return this.t('settings.clientOutdated')
+        if (client.state === 'error') return this.t('common.error')
+        return this.t('settings.clientNotInstalled')
+    }
+
+    clientStateClass (client: McpClientStatus): Record<string, boolean> {
+        return {
+            'is-installed': client.state === 'installed',
+            'is-outdated': client.state === 'outdated',
+            'is-err': client.state === 'error',
+        }
+    }
+
+    installOneClient (client: McpClientStatus): void {
+        this.runClientInstall(client.id, client.name)
+    }
+
+    removeOneClient (client: McpClientStatus): void {
+        try {
+            uninstallMcpClient(client.id, { port: this.cfg.mcpPort, authToken: this.cfg.mcpAuthToken })
+            this.refreshMcpClients()
+            this.notifications.notice(this.t('settings.clientRemovedNotice', { name: client.name }))
+        } catch (err) {
+            this.notifications.error(this.t('settings.clientInstallFailed', {
+                name: client.name,
+                error: (err as Error).message,
+            }))
+        }
+    }
+
+    installAllDetected (): void {
+        const result = installAllDetectedMcpClients({
+            port: this.cfg.mcpPort,
+            authToken: this.cfg.mcpAuthToken,
+        })
+        this.refreshMcpClients()
+        if (result.installed.length > 0) {
+            this.notifications.notice(this.t('settings.clientInstallAllNotice', { count: result.installed.length }))
+        } else if (result.failed.length === 0) {
+            this.notifications.notice(this.t('settings.clientInstallAllNone'))
+        }
+        if (result.failed.length > 0) {
+            const first = result.failed[0]
+            const clientName = this.mcpClients.find(item => item.id === first.id)?.name ?? first.id
+            this.notifications.error(this.t('settings.clientInstallFailed', {
+                name: clientName,
+                error: first.error,
+            }))
+        }
+    }
+
+    private runClientInstall (clientId: McpClientId, clientName: string): void {
+        try {
+            installMcpClient(clientId, { port: this.cfg.mcpPort, authToken: this.cfg.mcpAuthToken })
+            this.refreshMcpClients()
+            this.notifications.notice(this.t('settings.clientInstalledNotice', { name: clientName }))
+        } catch (err) {
+            this.notifications.error(this.t('settings.clientInstallFailed', {
+                name: clientName,
+                error: (err as Error).message,
+            }))
+        }
+    }
+
+    selectSnippet (tab: ClientSnippetTab): void {
+        this.activeSnippet = tab
+        this.copied = false
+    }
+
+    get portChanged (): boolean {
+        return this.portDraft.trim() !== String(this.cfg.mcpPort)
+    }
+
+    get canResetPort (): boolean {
+        return this.cfg.mcpPort !== this.defaultMcpPort || this.portDraft.trim() !== String(this.defaultMcpPort)
+    }
+
+    onPortInput (): void {
+        this.portDirty = true
+        this.portError = null
+    }
+
+    async applyPort (): Promise<void> {
+        const parsed = parseMcpPort(this.portDraft)
+        if (parsed === null) {
+            this.portError = this.t('settings.mcpPortInvalid')
+            return
+        }
+        this.portError = null
+        this.portDirty = false
+        this.portDraft = String(parsed)
+        this.cfg.mcpPort = parsed
+        this.bridge.updateConfig({ mcpPort: parsed }, false)
+        this.refreshMcpClients()
+        const status = await this.bridge.reconcileMcpServer(true)
+        this.zone.run(() => {
+            this.mcpStatus = status
+            this.refreshMcpClients()
+            if (status.state === 'running') {
+                this.notifications.notice(this.t('settings.mcpPortApplied', { port: status.port }))
+            } else if (status.state === 'port_in_use' || status.state === 'error') {
+                this.notifications.error(status.error ?? this.t('mcp.serverError'))
+            }
+        })
+    }
+
+    async resetPort (): Promise<void> {
+        this.portDraft = String(this.defaultMcpPort)
+        await this.applyPort()
+    }
+
+    setBoolean (
+        key: 'syncColorScheme' | 'promptOnSpaceCreate' | 'persistSpacesOnExit',
+        value: boolean,
+    ): void {
+        this.cfg[key] = value
+        this.save(false)
+    }
+
+    save (restartServer: boolean): void {
+        const mode: ApprovalMode = this.cfg.approvalMode === 'approve' ? 'approve' : 'auto'
+        this.cfg.approvalMode = mode
+        this.bridge.updateConfig({ ...this.cfg }, restartServer)
+        this.refreshThemeSummary()
+        this.refreshMcpClients()
+    }
+
+    async restartServer (): Promise<void> {
+        if (this.portChanged) {
+            await this.applyPort()
+            return
+        }
+        await this.bridge.reconcileMcpServer(true)
+    }
+
+    addUserSpace (): void {
+        const name = this.newSpaceName.trim()
+        if (!name) {
+            this.bridge.spaceManager.createAutoUserSpace()
+            this.bridge.persistUserSpaces()
+            return
+        }
+        const color = SPACE_COLOR_PALETTE[this.userSpaces.length % SPACE_COLOR_PALETTE.length]
+        this.bridge.spaceManager.createUserSpace(name, { color })
+        this.bridge.persistUserSpaces()
+        this.newSpaceName = ''
+    }
+
+    removeUserSpace (spaceId: string): void {
+        this.bridge.deleteUserSpaceAndSwitch(spaceId)
+    }
+
+    applyCustomLocale (): void {
+        const parsed = parseCustomLocalePatch(this.customLocaleDraft)
+        if (parsed.error) {
+            this.customLocaleError = parsed.error
+            return
+        }
+        this.customLocaleError = null
+        this.cfg.customLocaleJson = this.customLocaleDraft.trim()
+        this.bridge.updateConfig({ customLocaleJson: this.cfg.customLocaleJson }, false)
+        this.notifications.notice(this.t('settings.patchSavedNotice'))
+    }
+
+    resetCustomLocale (): void {
+        this.customLocaleDraft = ''
+        this.customLocaleError = null
+        this.cfg.customLocaleJson = ''
+        this.bridge.updateConfig({ customLocaleJson: '' }, false)
+        this.notifications.notice(this.t('settings.patchResetNotice'))
+    }
+
+    async copyLocaleTemplate (): Promise<void> {
+        try {
+            await navigator.clipboard.writeText(exportLocaleTemplate(this.bridge.getResolvedLanguage()))
+            this.notifications.notice(this.t('settings.templateCopied'))
+        } catch {
+            this.notifications.error(this.t('settings.copyFailed'))
+        }
+    }
+
+    importLocaleFile (ev: Event): void {
+        const input = ev.target as HTMLInputElement | null
+        const file = input?.files?.[0]
+        if (!file) {
+            return
+        }
+        const reader = new FileReader()
+        reader.onload = () => {
+            this.zone.run(() => {
+                const raw = typeof reader.result === 'string' ? reader.result : ''
+                this.customLocaleDraft = raw
+                this.localeEditorOpen = true
+                this.applyCustomLocale()
+            })
+        }
+        reader.readAsText(file, 'utf8')
+        input.value = ''
+    }
+
+    async copyActiveSnippet (): Promise<void> {
+        try {
+            await navigator.clipboard.writeText(this.activeSnippetText)
+            this.copied = true
+            if (this.copyResetTimer) {
+                clearTimeout(this.copyResetTimer)
+            }
+            this.copyResetTimer = setTimeout(() => {
+                this.zone.run(() => {
+                    this.copied = false
+                })
+            }, 1800)
+            this.notifications.notice(this.t('settings.copySuccess'))
+        } catch {
+            this.notifications.error(this.t('settings.copyFailed'))
+        }
+    }
+
+    private refreshSpaces (): void {
+        this.userSpaces = this.bridge.spaceManager.listSpaces().filter(s => s.kind === 'user')
+    }
+
+    private refreshThemeSummary (): void {
+        const palette = this.bridge.getActiveThemePalette()
+        this.activeSchemeName = palette?.schemeName ?? this.bridge.getActiveColorSchemeName()
+        this.activeThemePreview = palette?.preview ?? null
+    }
+}

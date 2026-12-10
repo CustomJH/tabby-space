@@ -1,0 +1,63 @@
+{
+  "name": "tabby-space",
+  "version": "0.1.0",
+  "description": "Multi-space terminal switcher and embedded loopback MCP server for Tabby Terminal, inspired by ego-browser TaskSpaces",
+  "keywords": [
+    "tabby-plugin",
+    "tabby",
+    "terminal",
+    "workspace",
+    "spaces",
+    "mcp",
+    "model-context-protocol",
+    "ai-agent",
+    "ssh",
+    "sftp"
+  ],
+  "main": "dist/index.js",
+  "files": [
+    "dist/index.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "author": "CustomJH",
+  "license": "MIT",
+  "homepage": "https://github.com/CustomJH/tabby-space#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CustomJH/tabby-space.git"
+  },
+  "bugs": {
+    "url": "https://github.com/CustomJH/tabby-space/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "webpack --mode production",
+    "dev": "webpack --mode development --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "smoke": "node scripts/smoke-mcp.mjs",
+    "audit:layout": "node scripts/audit-layout.mjs",
+    "install:tabby": "npm run build && node scripts/install-local.mjs",
+    "check": "npm run typecheck && npm run test && npm run build",
+    "prepublishOnly": "npm run check"
+  },
+  "devDependencies": {
+    "@angular/common": "^15.2.10",
+    "@angular/core": "^15.2.10",
+    "@angular/forms": "^15.2.10",
+    "@types/node": "^22.0.0",
+    "rxjs": "^7.8.1",
+    "tabby-core": "1.0.231-nightly.0",
+    "tabby-settings": "1.0.231-nightly.0",
+    "tabby-ssh": "1.0.231-nightly.0",
+    "tabby-terminal": "1.0.231-nightly.0",
+    "ts-loader": "^9.5.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "webpack": "^5.96.1",
+    "webpack-cli": "^5.1.4"
+  }
+}

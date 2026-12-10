@@ -1,0 +1,592 @@
+import { spawnSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+const projectRoot = path.resolve(__dirname, '..')
+const auditDir = path.join(projectRoot, 'dist', '.audit')
+const shotsDir = path.join(auditDir, 'shots')
+const saveShots = process.argv.includes('--screenshots')
+
+const require = createRequire(path.join(projectRoot, 'package.json'))
+const webpack = require('webpack')
+
+const AUDIT_CASES = [
+    { name: 'settings-460', screen: 'settings', width: 460, height: 900 },
+    { name: 'settings-580', screen: 'settings', width: 580, height: 900 },
+    { name: 'settings-680', screen: 'settings', width: 680, height: 900 },
+    { name: 'settings-820', screen: 'settings', width: 820, height: 900 },
+    { name: 'home-620', screen: 'home', width: 620, height: 600, openMenu: true },
+    { name: 'home-720', screen: 'home', width: 720, height: 600, openMenu: true },
+    { name: 'home-920', screen: 'home', width: 920, height: 640, openMenu: true },
+    { name: 'overview-680', screen: 'overview', width: 680, height: 640, openMenu: true },
+    { name: 'overview-760', screen: 'overview', width: 760, height: 640, openMenu: true },
+    { name: 'overview-1040', screen: 'overview', width: 1040, height: 680, openMenu: true },
+    { name: 'agent-delegated-680', screen: 'agent-delegated', width: 680, height: 520 },
+    { name: 'agent-delegated-760', screen: 'agent-delegated', width: 760, height: 520 },
+    { name: 'agent-delegated-980', screen: 'agent-delegated', width: 980, height: 520 },
+    { name: 'agent-busy-760', screen: 'agent-busy', width: 760, height: 520 },
+    { name: 'modal-500', screen: 'modal', width: 500, height: 520 },
+    { name: 'modal-680', screen: 'modal', width: 680, height: 520 },
+]
+
+function extractSettingsCss () {
+    const src = fs.readFileSync(path.join(projectRoot, 'src/ui/settingsTab.component.ts'), 'utf8')
+    const match = src.match(/styles:\s*\[\`([\s\S]*?)\`\],/)
+    if (!match) {
+        throw new Error('Could not extract Angular component styles from src/ui/settingsTab.component.ts')
+    }
+    return match[1]
+}
+
+function buildSettingsRendererSnippet () {
+    return `
+function escapeHtml (str: string): string {
+    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function renderClientRowsHtml (t: (k: MessageKey) => string): string {
+    const clients = [
+        { name: 'Claude Code', detected: true, state: 'installed', path: '~/.claude.json' },
+        { name: 'Codex CLI', detected: true, state: 'outdated', path: '~/.codex/config.toml' },
+        { name: 'Antigravity (agy)', detected: true, state: 'not_installed', path: '~/.gemini/config/mcp_config.json' },
+        { name: 'Cursor', detected: false, state: 'not_installed', path: '~/.cursor/mcp.json' },
+        { name: 'Windsurf', detected: false, state: 'error', path: '~/.codeium/windsurf/mcp_config.json', error: 'Unexpected token in JSON' },
+        { name: 'VS Code', detected: false, state: 'not_installed', path: '~/Library/Application Support/Code/User/mcp.json' },
+    ]
+    const labelOf = (s: string) => s === 'installed' ? t('settings.clientInstalled') : s === 'outdated' ? t('settings.clientOutdated') : s === 'error' ? t('common.error') : t('settings.clientNotInstalled')
+    const clsOf = (s: string) => s === 'installed' ? 'is-installed' : s === 'outdated' ? 'is-outdated' : s === 'error' ? 'is-err' : ''
+    return clients.map(c => \`
+        <div class="ts-client-row">
+            <div class="ts-client-info">
+                <div class="ts-client-title-line">
+                    <span class="ts-space-name">\${escapeHtml(c.name)}</span>
+                    <span class="ts-client-tag ts-mono \${c.detected ? 'is-detected' : ''}">\${escapeHtml(c.detected ? t('settings.clientDetected') : t('settings.clientNotDetected'))}</span>
+                    <span class="ts-client-state \${clsOf(c.state)}">\${escapeHtml(labelOf(c.state))}</span>
+                </div>
+                <div class="ts-client-path ts-mono">\${escapeHtml(c.path)}</div>
+                \${c.error ? \`<div class="ts-client-err">\${escapeHtml(c.error)}</div>\` : ''}
+            </div>
+            <div class="ts-inline-actions">
+                \${c.state !== 'installed' ? \`<button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(c.state === 'outdated' ? t('settings.clientUpdateBtn') : t('settings.clientInstallBtn'))}</button>\` : ''}
+                \${(c.state === 'installed' || c.state === 'outdated') ? \`<button type="button" class="ts-s-btn ts-s-btn-danger">\${escapeHtml(t('settings.clientRemoveBtn'))}</button>\` : ''}
+            </div>
+        </div>\`).join('')
+}
+
+function renderSettingsHtml (lang: 'ko' | 'en'): string {
+    const t = createTranslator(lang, '')
+    return \`
+    <div class="ts-settings">
+        <header class="ts-settings-head">
+            <div>
+                <h3 class="ts-settings-title">Spaces &amp; MCP</h3>
+                <p class="ts-settings-sub">\${escapeHtml(t('settings.subtitle'))}</p>
+            </div>
+            <div class="ts-server-badge is-live">
+                <span class="ts-status-sq"></span><span>\${escapeHtml(t('mcp.running'))}</span><span class="ts-mono">:14232</span>
+            </div>
+        </header>
+        <section class="ts-section">
+            <div class="ts-section-head">
+                <h5 class="ts-section-title">\${escapeHtml(t('settings.sec1Title'))}</h5>
+                <div class="ts-section-actions">
+                    <span class="ts-mono ts-muted">http://127.0.0.1:14232/mcp</span>
+                    <button type="button" class="ts-s-btn">\${escapeHtml(t('mcp.restart'))}</button>
+                </div>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.mcpEnabled'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.mcpEnabledDesc'))}</div></div>
+                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.mcpPort'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.mcpPortDesc'))}</div></div>
+                <div class="ts-inline-actions">
+                    <input type="text" inputmode="numeric" class="ts-field ts-field-num ts-mono" value="15232" />
+                    <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('common.apply'))}</button>
+                    <button type="button" class="ts-s-btn">\${escapeHtml(t('common.reset'))}</button>
+                </div>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.legacySse'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.legacySseDesc'))}</div></div>
+                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.authToken'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.authTokenDesc'))}</div></div>
+                <input type="password" class="ts-field ts-field-token" placeholder="\${escapeHtml(t('settings.optionalPlaceholder'))}" />
+            </div>
+        </section>
+        <section class="ts-section">
+            <div class="ts-section-head"><h5 class="ts-section-title">\${escapeHtml(t('settings.sec2Title'))}</h5></div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.approvalMode'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.approvalModeDesc'))}</div></div>
+                <div class="ts-seg-group" role="radiogroup">
+                    <label class="ts-seg-opt is-active"><input type="radio" name="tsApprovalMode" checked /><span>\${escapeHtml(t('approval.modeAuto'))}</span></label>
+                    <label class="ts-seg-opt"><input type="radio" name="tsApprovalMode" /><span>\${escapeHtml(t('approval.modeApprove'))}</span></label>
+                </div>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.autoTakeover'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.autoTakeoverDesc'))}</div></div>
+                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
+            </div>
+        </section>
+        <section class="ts-section">
+            <div class="ts-section-head"><h5 class="ts-section-title">\${escapeHtml(t('settings.sec3Title'))}</h5><span class="ts-mono ts-muted">2</span></div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.language'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.languageDesc'))}</div></div>
+                <div class="ts-seg-group" role="radiogroup">
+                    <label class="ts-seg-opt"><input type="radio" name="tsLanguage" /><span>\${escapeHtml(t('settings.langAuto'))}</span></label>
+                    <label class="ts-seg-opt \${lang === 'ko' ? 'is-active' : ''}"><input type="radio" name="tsLanguage" \${lang === 'ko' ? 'checked' : ''} /><span>\${escapeHtml(t('settings.langKo'))}</span></label>
+                    <label class="ts-seg-opt \${lang === 'en' ? 'is-active' : ''}"><input type="radio" name="tsLanguage" \${lang === 'en' ? 'checked' : ''} /><span>\${escapeHtml(t('settings.langEn'))}</span></label>
+                </div>
+            </div>
+            <div class="ts-spec-row ts-spec-row-stack">
+                <div class="ts-spec-top-line">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">\${escapeHtml(t('settings.customLocale'))}</div>
+                        <div class="ts-spec-desc">\${escapeHtml(t('settings.customLocaleDesc'))}</div>
+                        <div class="ts-theme-meta"><span class="ts-mono ts-muted">\${escapeHtml(t('settings.patchNone'))}</span></div>
+                    </div>
+                    <div class="ts-inline-actions">
+                        <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.copyTemplate'))}</button>
+                        <label class="ts-s-btn ts-file-btn"><span>\${escapeHtml(t('settings.importJson'))}</span></label>
+                        <button type="button" class="ts-s-btn">\${escapeHtml(t('common.edit'))}</button>
+                    </div>
+                </div>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key">
+                    <div class="ts-spec-label">\${escapeHtml(t('settings.colorSync'))}</div>
+                    <div class="ts-spec-desc">\${escapeHtml(t('settings.colorSyncDesc'))}</div>
+                    <div class="ts-theme-meta">
+                        <span class="ts-theme-swatches"><span class="ts-theme-chip" style="background:#0B1014"></span><span class="ts-theme-chip" style="background:#10161B"></span><span class="ts-theme-chip" style="background:#E7EDF3"></span><span class="ts-theme-chip" style="background:#75CDF2"></span></span>
+                        <span class="ts-mono ts-muted">\${escapeHtml(t('settings.colorSyncApplied', { scheme: 'Dracula' }))}</span>
+                    </div>
+                </div>
+                <div class="ts-seg-group" role="radiogroup">
+                    <label class="ts-seg-opt is-active"><input type="radio" name="tsColorSync" checked /><span>\${escapeHtml(t('settings.colorSyncOn'))}</span></label>
+                    <label class="ts-seg-opt"><input type="radio" name="tsColorSync" /><span>\${escapeHtml(t('settings.colorSyncOff'))}</span></label>
+                </div>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.promptCreate'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.promptCreateDesc'))}</div></div>
+                <div class="ts-seg-group" role="radiogroup">
+                    <label class="ts-seg-opt is-active"><input type="radio" name="tsPromptCreate" checked /><span>\${escapeHtml(t('settings.promptCreateOff'))}</span></label>
+                    <label class="ts-seg-opt"><input type="radio" name="tsPromptCreate" /><span>\${escapeHtml(t('settings.promptCreateOn'))}</span></label>
+                </div>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.persistSpaces'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.persistSpacesDesc'))}</div></div>
+                <div class="ts-seg-group" role="radiogroup">
+                    <label class="ts-seg-opt is-active"><input type="radio" name="tsPersistSpaces" checked /><span>\${escapeHtml(t('settings.persistSpacesOff'))}</span></label>
+                    <label class="ts-seg-opt"><input type="radio" name="tsPersistSpaces" /><span>\${escapeHtml(t('settings.persistSpacesOn'))}</span></label>
+                </div>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.railVisible'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.railVisibleDesc'))}</div></div>
+                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.railPosition'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.railPositionDesc'))}</div></div>
+                <div class="ts-seg-group" role="radiogroup">
+                    <label class="ts-seg-opt is-active"><input type="radio" name="tsRailPos" checked /><span>\${escapeHtml(t('common.left'))}</span></label>
+                    <label class="ts-seg-opt"><input type="radio" name="tsRailPos" /><span>\${escapeHtml(t('common.right'))}</span></label>
+                </div>
+            </div>
+        </section>
+        <section class="ts-section">
+            <div class="ts-section-head">
+                <h5 class="ts-section-title">\${escapeHtml(t('settings.sec4Title'))}</h5>
+                <div class="ts-section-actions">
+                    <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('settings.installAllDetected', { count: 2 }))}</button>
+                    <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.refreshClients'))}</button>
+                </div>
+            </div>
+            <div class="ts-spec-desc ts-sec4-desc">\${escapeHtml(t('settings.sec4Desc'))}</div>
+            <div class="ts-client-table">\${renderClientRowsHtml(t)}</div>
+            <div class="ts-manual-wrap">
+                <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.manualSnippetsToggle'))}</button>
+                <div class="ts-manual-body">
+                    <div class="ts-snippet-tabs" role="tablist">
+                        <button type="button" class="ts-tab-btn is-active">Claude Code</button>
+                        <button type="button" class="ts-tab-btn">Codex CLI</button>
+                        <button type="button" class="ts-tab-btn">Antigravity</button>
+                        <button type="button" class="ts-tab-btn">MCP JSON</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>\`
+}`
+}
+
+function buildBridgeAndMountSnippet (rootPosix, settingsCss) {
+    return `
+import { Subject } from 'rxjs'
+import { createTranslator, MessageKey } from '${rootPosix}/src/i18n'
+import { TABBY_SPACE_CSS } from '${rootPosix}/src/ui/styles'
+import { SpaceHomeController } from '${rootPosix}/src/ui/spaceHome'
+import { SpaceOverviewController } from '${rootPosix}/src/ui/spacePopover'
+import { SpaceOverlayService } from '${rootPosix}/src/ui/spaceOverlay.service'
+import { ApprovalManager } from '${rootPosix}/src/core/approvalManager'
+import { SpaceManager } from '${rootPosix}/src/core/spaceManager'
+import { DEFAULT_TABBY_SPACE_CONFIG, TabbySpaceConfig } from '${rootPosix}/src/types'
+
+const SETTINGS_CSS = ${JSON.stringify(settingsCss)}
+${buildSettingsRendererSnippet()}
+
+function createMockBridge (lang: 'ko' | 'en') {
+    const cfg: TabbySpaceConfig = { ...DEFAULT_TABBY_SPACE_CONFIG, language: lang, railVisible: true }
+    const spaceManager = new SpaceManager()
+    const devSpace = spaceManager.createUserSpace('Backend Dev', { color: '#76C9A1' })
+    const agentBusy = spaceManager.createAgentSpace('Deploy Watcher')
+    spaceManager.setActivity(agentBusy.id, { busy: true, tool: 'exec_command', summary: 'Running terraform plan on prod-cluster' })
+    const agentDelegated = spaceManager.createAgentSpace('SSH Bastion')
+    spaceManager.handOffToUser(agentDelegated.id, 'Complete YubiKey 2FA prompt and return control')
+    const agentUser = spaceManager.createAgentSpace('DB Migration')
+    spaceManager.takeControlByUser(agentUser.id)
+    const approvalManager = new ApprovalManager()
+    const configChanged$ = new Subject<void>()
+    let translator = createTranslator(lang, '')
+    const mcpStatus = { state: 'running' as const, port: 14232, mcpUrl: 'http://127.0.0.1:14232/mcp', sseUrl: 'http://127.0.0.1:14232/sse', error: null }
+    return {
+        spaceManager, approvalManager,
+        mcpServer: { getStatus: () => mcpStatus, subscribeStatus: () => () => {} },
+        app: { ready$: new Subject(), tabsChanged$: new Subject(), tabOpened$: new Subject(), tabClosed$: new Subject(), activeTabChange$: new Subject(), tabs: [], activeTab: null },
+        config: { ready$: new Subject(), changed$: configChanged$, store: {} },
+        getConfig: () => ({ ...cfg }),
+        getResolvedLanguage: () => cfg.language === 'ko' ? 'ko' : 'en',
+        t: (key: MessageKey, params?: Record<string, string | number>) => translator(key, params),
+        updateConfig: (patch: Partial<TabbySpaceConfig>) => { Object.assign(cfg, patch); if (patch.language) translator = createTranslator(patch.language === 'ko' ? 'ko' : 'en', ''); configChanged$.next() },
+        getActiveThemePalette: () => null,
+        getActiveColorSchemeName: () => 'Tabby Default',
+        getEffectiveApprovalMode: () => 'approve' as const,
+        listProfiles: async () => ({
+            profiles: [
+                { id: 'local', name: 'OS Default Shell', type: 'local', group: 'Local', host: '/bin/zsh' },
+                { id: 'ssh-1', name: '172.16.10.172-nuriadmin', type: 'ssh', group: 'Production', host: '172.16.10.172', port: 7980, user: 'nuriadmin' },
+                { id: 'ssh-2', name: '122.199.180.197-rnd1', type: 'ssh', group: 'Staging', host: '122.199.180.197', port: 7980, user: 'rnd1' },
+            ],
+        }),
+        getSpacePreview: (spaceId: string) => ({
+            tabs: spaceId === 'space-main' ? [] : [{ id: 't1', label: 'nuriadmin@172.16.10.172' }, { id: 't2', label: 'zsh' }],
+            activeTabTitle: spaceId === 'space-main' ? '' : 'nuriadmin@172.16.10.172',
+            terminalLines: spaceId === 'space-main' ? [] : ['$ kubectl get pods -n production', 'api-gateway-7d8f9c6b4-x2k9p   1/1     Running   0          4d'],
+            metaCaption: '',
+        }),
+        switchToSpace: (id: string) => spaceManager.selectSpace(id),
+        toggleRail: () => {}, openDefaultTerminalInActiveSpace: async () => {}, openProfileSelectorInActiveSpace: async () => {},
+        openProfileByIdInActiveSpace: async () => {}, takeControlByUser: () => {}, returnControlToAgent: () => {},
+        closeSpaceFromUi: async () => {}, createAutoUserSpaceAndSwitch: () => {}, decideApproval: () => {}, sweepIdleAgentSpaces: async () => {},
+        devSpace, agentBusy, agentDelegated, agentUser,
+    }
+}
+
+;(window as any).__renderAuditScreen = async function (opts: { screen: string, lang: 'ko' | 'en', width: number, height: number, openMenu?: boolean }) {
+    document.head.querySelectorAll('style[data-audit]').forEach(s => s.remove())
+    const styleEl = document.createElement('style')
+    styleEl.dataset.audit = '1'
+    styleEl.textContent = \`
+        *, *::before, *::after { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; background: #0B1014; color: #E7EDF3; font-size: 14px; line-height: 1.5; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; }
+        label { display: inline-block; }
+        h1, h2, h3, h4, h5 { margin-top: 0; margin-bottom: 0.5rem; font-weight: 500; line-height: 1.2; }
+        p { margin-top: 0; margin-bottom: 1rem; }
+        button, input, select, textarea { margin: 0; font-family: inherit; font-size: inherit; line-height: inherit; }
+        \${TABBY_SPACE_CSS}
+        \${SETTINGS_CSS}\`
+    document.head.appendChild(styleEl)
+    document.body.replaceChildren()
+    const stage = document.createElement('div')
+    stage.id = 'audit-stage'
+    stage.style.width = opts.width + 'px'
+    stage.style.minHeight = opts.height + 'px'
+    stage.style.position = 'relative'
+    stage.style.background = '#0B1014'
+    stage.style.overflow = opts.screen === 'settings' ? 'visible' : 'hidden'
+    document.body.appendChild(stage)
+
+    if (opts.screen === 'settings') {
+        stage.style.padding = '20px 24px'
+        stage.innerHTML = renderSettingsHtml(opts.lang)
+        return
+    }
+    const bridge: any = createMockBridge(opts.lang)
+    stage.style.height = opts.height + 'px'
+    if (opts.screen === 'home') {
+        const container = document.createElement('div')
+        container.className = 'ts-empty-space'
+        stage.appendChild(container)
+        const home = new SpaceHomeController(bridge, { onOpenOverview: () => {}, onCreateSpace: () => {}, onEditSpace: () => {} })
+        home.sync(container, bridge.spaceManager.getSnapshot().spaces[0], bridge.spaceManager.getSnapshot(), bridge.mcpServer.getStatus())
+        await new Promise(r => setTimeout(r, 40))
+        if (opts.openMenu) (container.querySelector('.ts-menu-wrap button') as HTMLButtonElement | null)?.click()
+        return
+    }
+    if (opts.screen === 'overview') {
+        const ov = document.createElement('div')
+        ov.className = 'ts-overview ts-platform-macos'
+        ov.style.position = 'absolute'
+        stage.appendChild(ov)
+        const ctrl = new SpaceOverviewController()
+        ctrl.sync(ov, bridge, bridge.spaceManager.getSnapshot(), bridge.mcpServer.getStatus(), { onCreateSpace: () => {}, onEditSpace: () => {}, onCloseOverview: () => {} })
+        if (opts.openMenu) (ov.querySelector('.ts-menu-wrap button') as HTMLButtonElement | null)?.click()
+        return
+    }
+    const appRoot = document.createElement('app-root')
+    appRoot.style.cssText = 'display:block;width:100%;height:100%;position:relative;'
+    const content = document.createElement('div')
+    content.className = 'content'
+    content.style.cssText = 'width:100%;height:100%;position:relative;'
+    const tabBody = document.createElement('tab-body')
+    tabBody.className = 'content-tab-active'
+    tabBody.style.cssText = 'position:absolute;inset:0;'
+    content.appendChild(tabBody)
+    appRoot.appendChild(content)
+    stage.appendChild(appRoot)
+    const targetSpace = opts.screen === 'agent-busy' ? bridge.agentBusy : bridge.agentDelegated
+    bridge.spaceManager.registerTab('tab-1', { spaceId: targetSpace.id, label: 'prod-web-01', origin: 'agent' })
+    bridge.spaceManager.selectSpace(targetSpace.id)
+    const svc = new SpaceOverlayService(bridge)
+    svc.init()
+    if (opts.screen === 'agent-delegated') {
+        void bridge.approvalManager.requestApproval({ effectiveMode: 'approve', timeoutSec: 60, spaceId: targetSpace.id, spaceName: targetSpace.name, tabLabel: 'prod-web-01', tool: 'exec_command', summary: 'Restart nginx', detail: 'systemctl restart nginx && curl -fsS http://127.0.0.1:8080/health' }).catch(() => {})
+        void bridge.approvalManager.requestApproval({ effectiveMode: 'approve', timeoutSec: 60, spaceId: bridge.agentBusy.id, spaceName: bridge.agentBusy.name, tabLabel: 'tf-runner', tool: 'sftp_write', summary: 'Write nginx config', detail: '/etc/nginx/conf.d/app.conf' }).catch(() => {})
+    }
+    if (opts.screen === 'modal') {
+        ;(svc as any).openSpaceModal(bridge.devSpace)
+        const backdrop = document.querySelector('.ts-modal-backdrop') as HTMLElement | null
+        if (backdrop) { backdrop.style.position = 'absolute'; stage.appendChild(backdrop) }
+    }
+}`
+}
+
+function buildAuditHtml () {
+    fs.mkdirSync(auditDir, { recursive: true })
+    if (saveShots) {
+        fs.mkdirSync(shotsDir, { recursive: true })
+    }
+    const entryPath = path.join(auditDir, 'harness-entry.ts')
+    const stubBridgePath = path.join(auditDir, 'stub-bridge.js')
+    const stubAngularPath = path.join(auditDir, 'stub-angular.js')
+    fs.writeFileSync(stubBridgePath, 'export class TabbySpaceBridge {}\n', 'utf8')
+    fs.writeFileSync(stubAngularPath, 'export function Injectable () { return function () {} }\n', 'utf8')
+    fs.writeFileSync(entryPath, buildBridgeAndMountSnippet(projectRoot.replace(/\\/g, '/'), extractSettingsCss()), 'utf8')
+
+    return new Promise((resolve, reject) => {
+        const compiler = webpack({
+            mode: 'development',
+            devtool: false,
+            target: 'web',
+            entry: entryPath,
+            output: { path: auditDir, filename: 'harness-bundle.js' },
+            resolve: {
+                extensions: ['.ts', '.js'],
+                modules: [path.join(projectRoot, 'node_modules'), 'node_modules'],
+                alias: {
+                    [path.join(projectRoot, 'src/adapters/tabbyBridge')]: stubBridgePath,
+                    '@angular/core': stubAngularPath,
+                },
+            },
+            module: {
+                rules: [{
+                    test: /\.ts$/,
+                    use: {
+                        loader: require.resolve('ts-loader'),
+                        options: {
+                            configFile: path.join(projectRoot, 'tsconfig.json'),
+                            transpileOnly: true,
+                            compilerOptions: { rootDir: projectRoot, emitDecoratorMetadata: false },
+                        },
+                    },
+                }],
+            },
+        })
+        compiler.run((err, stats) => {
+            if (err) {
+                reject(err)
+                return
+            }
+            if (stats?.hasErrors()) {
+                reject(new Error(stats.toString({ colors: false })))
+                return
+            }
+            const bundle = fs.readFileSync(path.join(auditDir, 'harness-bundle.js'), 'utf8')
+            const htmlPath = path.join(auditDir, 'audit.html')
+            fs.writeFileSync(htmlPath, `<!doctype html><html><head><meta charset="utf-8"><title>tabby-space layout audit</title></head><body><script>${bundle}</script></body></html>`, 'utf8')
+            resolve(htmlPath)
+        })
+    })
+}
+
+function buildDomCheckScript () {
+    return `() => {
+        const stage = document.getElementById("audit-stage");
+        const stageRect = stage.getBoundingClientRect();
+        const findings = [];
+        const isVisible = (el) => {
+            const st = getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden") return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+        };
+        const describe = (el) => {
+            const cls = typeof el.className === "string" ? "." + el.className.trim().split(/\\s+/).join(".") : "";
+            const txt = (el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 48);
+            return el.tagName.toLowerCase() + cls + (txt ? ' "' + txt + '"' : "");
+        };
+        const singleLineSelectors = [
+            ".ts-btn", ".ts-s-btn", ".ts-seg-opt", ".ts-switch",
+            ".ts-ov-act-btn", ".ts-tab-btn", ".ts-home-filter",
+            ".ts-client-tag", ".ts-client-state", ".ts-server-badge",
+            ".ts-agent-bar-state", ".ts-agent-bar-name",
+            ".ts-ov-menu-item", ".ts-home-menu-item",
+            ".ts-ov-current-tag", ".ts-ov-foot-meta", ".ts-mcp-status", ".ts-ov-count", ".ts-menu-val"
+        ];
+        for (const el of stage.querySelectorAll(singleLineSelectors.join(","))) {
+            if (!isVisible(el)) continue;
+            const r = el.getBoundingClientRect();
+            const st = getComputedStyle(el);
+            if (el.scrollHeight > el.clientHeight + 2) {
+                findings.push({ kind: "vertical-clip", el: describe(el), detail: "scrollH=" + Math.round(el.scrollHeight) + " > clientH=" + Math.round(el.clientHeight) });
+            }
+            if (st.textOverflow !== "ellipsis" && el.scrollWidth > el.clientWidth + 2) {
+                findings.push({ kind: "horizontal-clip", el: describe(el), detail: "scrollW=" + Math.round(el.scrollWidth) + " > clientW=" + Math.round(el.clientWidth) });
+            }
+            if (r.height > 36) {
+                findings.push({ kind: "control-wrapped", el: describe(el), detail: "height=" + Math.round(r.height) + "px (>36px)" });
+            }
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+                if (!node.nodeValue || !node.nodeValue.trim()) continue;
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const tops = new Set(Array.from(range.getClientRects()).filter(rr => rr.width > 1 && rr.height > 1).map(rr => Math.round(rr.top)));
+                if (tops.size > 1) {
+                    findings.push({ kind: "text-wrapped", el: describe(el), detail: tops.size + " lines for '" + node.nodeValue.trim().slice(0, 40) + "'" });
+                    break;
+                }
+            }
+        }
+        const containers = stage.querySelectorAll(".ts-settings, .ts-home-toolbar, .ts-home-header, .ts-ov-header, .ts-ov-tile, .ts-agent-bar, .ts-approval-card, .ts-modal, .ts-menu-pop");
+        for (const box of containers) {
+            if (!isVisible(box)) continue;
+            const br = box.getBoundingClientRect();
+            if (br.right > stageRect.right + 2 || br.left < stageRect.left - 2) {
+                findings.push({ kind: "stage-overflow", el: describe(box), detail: "box=[" + Math.round(br.left) + ".." + Math.round(br.right) + "] stage=[" + Math.round(stageRect.left) + ".." + Math.round(stageRect.right) + "]" });
+            }
+            if (box.scrollWidth > box.clientWidth + 2) {
+                findings.push({ kind: "container-scroll-overflow", el: describe(box), detail: "scrollW=" + Math.round(box.scrollWidth) + " > clientW=" + Math.round(box.clientWidth) });
+            }
+        }
+        const rowSelectors = [".ts-spec-row", ".ts-spec-top-line", ".ts-section-head", ".ts-settings-head", ".ts-client-row", ".ts-home-header", ".ts-home-toolbar", ".ts-ov-header", ".ts-ov-tile-head", ".ts-ov-tile-foot", ".ts-agent-bar", ".ts-approval-head", ".ts-approval-actions"];
+        for (const row of stage.querySelectorAll(rowSelectors.join(","))) {
+            if (!isVisible(row)) continue;
+            const rr = row.getBoundingClientRect();
+            const kids = Array.from(row.children).filter(isVisible);
+            for (let i = 0; i < kids.length; i++) {
+                const kr = kids[i].getBoundingClientRect();
+                if (kr.right > rr.right + 2) {
+                    findings.push({ kind: "child-overflow-row", el: describe(kids[i]), detail: "childRight=" + Math.round(kr.right) + " > rowRight=" + Math.round(rr.right) });
+                }
+                for (let j = i + 1; j < kids.length; j++) {
+                    const or = kids[j].getBoundingClientRect();
+                    const ix = Math.min(kr.right, or.right) - Math.max(kr.left, or.left);
+                    const iy = Math.min(kr.bottom, or.bottom) - Math.max(kr.top, or.top);
+                    if (ix > 2 && iy > 2) {
+                        findings.push({ kind: "sibling-overlap", el: describe(kids[i]) + " <> " + describe(kids[j]), detail: "overlap " + Math.round(ix) + "x" + Math.round(iy) + "px" });
+                    }
+                }
+            }
+        }
+        const rail = stage.querySelector(".ts-rail");
+        const agentBar = stage.querySelector(".ts-agent-bar");
+        if (rail && agentBar && isVisible(rail) && isVisible(agentBar)) {
+            const rr = rail.getBoundingClientRect();
+            const ar = agentBar.getBoundingClientRect();
+            if (Math.min(rr.right, ar.right) - Math.max(rr.left, ar.left) > 1 && Math.min(rr.bottom, ar.bottom) - Math.max(rr.top, ar.top) > 1) {
+                findings.push({ kind: "rail-overlap", el: ".ts-rail <> .ts-agent-bar", detail: "rail overlaps agent bar" });
+            }
+        }
+        const settingsHead = stage.querySelector(".ts-settings-head");
+        const serverBadge = stage.querySelector(".ts-server-badge");
+        if (settingsHead && serverBadge && stageRect.width >= 580 && isVisible(serverBadge)) {
+            const hr = settingsHead.getBoundingClientRect();
+            const br = serverBadge.getBoundingClientRect();
+            if (br.top > hr.top + 20) {
+                findings.push({ kind: "header-badge-dropped", el: describe(serverBadge), detail: "badgeTop=" + Math.round(br.top) + " headTop=" + Math.round(hr.top) });
+            }
+        }
+        return findings;
+    }`
+}
+
+function runEgoAudit (fileUrl) {
+    const egoScript = `
+const existing = (await listTaskSpaces()).find(s => s.name === "tabby-space i18n layout audit");
+const task = existing ? await taskSpace(existing.id) : await taskSpace("tabby-space i18n layout audit");
+const page = (await task.pages())[0] ?? task.page("p1");
+await page.goto(${JSON.stringify(fileUrl)});
+const CASES = ${JSON.stringify(AUDIT_CASES)};
+const allFindings = [];
+for (const lang of ["ko", "en"]) {
+    for (const c of CASES) {
+        await page.evaluate(async (opts) => { await window.__renderAuditScreen(opts); }, { ...c, lang });
+        await page.waitForTimeout(30);
+        const issues = await page.evaluate(${buildDomCheckScript()});
+        if (issues.length > 0) allFindings.push({ lang, case: c.name, width: c.width, issues });
+        if (${JSON.stringify(saveShots)}) {
+            await page.screenshot({ path: ${JSON.stringify(shotsDir)} + "/" + lang + "-" + c.name + ".png", fullPage: true });
+        }
+    }
+}
+console.log("__AUDIT_JSON_START__" + JSON.stringify({ taskSpaceId: task.spaceId, checked: CASES.length * 2, findingGroups: allFindings.length, allFindings }) + "__AUDIT_JSON_END__");
+`
+    const run = spawnSync('ego-browser', ['nodejs'], {
+        input: egoScript,
+        encoding: 'utf8',
+        maxBuffer: 10 * 1024 * 1024,
+    })
+    const combined = `${run.stdout ?? ''}\n${run.stderr ?? ''}`
+    const idMatch = combined.match(/"taskSpaceId":\s*(\d+)/)
+    if (idMatch) {
+        spawnSync('ego-browser', ['nodejs'], {
+            input: `const task = await taskSpace(${idMatch[1]}); await task.finish({ keep: [] });`,
+            encoding: 'utf8',
+        })
+    }
+    const start = combined.indexOf('__AUDIT_JSON_START__')
+    const end = combined.indexOf('__AUDIT_JSON_END__')
+    if (start < 0 || end < 0) {
+        throw new Error(`Layout audit runner failed:\n${combined}`)
+    }
+    return JSON.parse(combined.slice(start + '__AUDIT_JSON_START__'.length, end))
+}
+
+async function main () {
+    const htmlPath = await buildAuditHtml()
+    const report = runEgoAudit(`file://${htmlPath}`)
+    let total = 0
+    for (const group of report.allFindings) {
+        console.log(`\n[${group.lang.toUpperCase()}] ${group.case} (${group.width}px) -> ${group.issues.length} issue(s):`)
+        for (const issue of group.issues) {
+            total++
+            console.log(`  - [${issue.kind}] ${issue.el} :: ${issue.detail}`)
+        }
+    }
+    if (total === 0) {
+        console.log(`PASS: 0 layout issues across ${report.checked} KO/EN screen/viewport checks.`)
+        process.exit(0)
+    }
+    console.log(`\nFAIL: ${total} layout issue(s) across ${report.findingGroups} case(s).`)
+    process.exit(1)
+}
+
+main().catch(err => {
+    console.error(err.message || err)
+    process.exit(1)
+})
