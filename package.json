@@ -25,7 +25,7 @@
   "homepage": "https://github.com/CustomJH/tabby-space#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/CustomJH/tabby-space.git"
+    "url": "git+https://github.com/CustomJH/tabby-space.git"
   },
   "bugs": {
     "url": "https://github.com/CustomJH/tabby-space/issues"
