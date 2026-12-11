@@ -54,13 +54,21 @@ import {
     writeSftpBytes,
 } from '../core/sftpOperations'
 import { resolvePersistedUserSpaces, SpaceManager } from '../core/spaceManager'
+import {
+    inspectMcpClients,
+    installAllDetectedMcpClients,
+    McpClientStatus,
+    McpInstallBatchResult,
+} from '../mcp/clientInstaller'
 import { McpHttpServer, McpServerStatus } from '../mcp/httpServer'
 import { McpProtocolHandler, McpToolBackend } from '../mcp/protocol'
 import {
+    deriveAuroraTokensForScheme,
     deriveThemePalette,
     readDomSurfaceOverride,
     resolveActiveTabbyScheme,
     ResolvedThemePalette,
+    TabbyColorSchemeLike,
 } from '../ui/themeSync'
 import {
     ApprovalDecision,
@@ -396,6 +404,31 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         return deriveThemePalette(scheme, surfaceOverride)
     }
 
+    getActiveAuroraTokens (): Record<string, string> | null {
+        if (!this.getConfig().syncColorScheme) {
+            return null
+        }
+        const activeTabScheme = this.readActiveTabColorScheme()
+        return activeTabScheme ? deriveAuroraTokensForScheme(activeTabScheme) : null
+    }
+
+    private readActiveTabColorScheme (): TabbyColorSchemeLike | null {
+        const top = this.app.activeTab
+        if (!top) {
+            return null
+        }
+        const split = top as unknown as {
+            getFocusedTab?: () => BaseTabComponent | null
+            getAllTabs?: () => BaseTabComponent[]
+        }
+        const leaf = typeof split.getFocusedTab === 'function'
+            ? (split.getFocusedTab() ?? split.getAllTabs?.()[0] ?? top)
+            : top
+        const candidate = (leaf as unknown as { profile?: { terminalColorScheme?: TabbyColorSchemeLike | null } })
+            .profile?.terminalColorScheme
+        return candidate && (candidate.background || candidate.foreground) ? candidate : null
+    }
+
     getActiveColorSchemeName (): string {
         const prefersLight = typeof window !== 'undefined'
             && typeof window.matchMedia === 'function'
@@ -445,6 +478,39 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
     getEffectiveApprovalMode (space: SpaceRecord): ApprovalMode {
         return space.approvalOverride ?? this.getConfig().approvalMode
+    }
+
+    inspectAiClients (): McpClientStatus[] {
+        const cfg = this.getConfig()
+        try {
+            return inspectMcpClients({ port: cfg.mcpPort, authToken: cfg.mcpAuthToken })
+        } catch {
+            return []
+        }
+    }
+
+    registerAllDetectedAiClients (): McpInstallBatchResult {
+        const cfg = this.getConfig()
+        const result = installAllDetectedMcpClients(
+            { port: cfg.mcpPort, authToken: cfg.mcpAuthToken },
+            undefined,
+            { force: true },
+        )
+        if (result.installed.length > 0) {
+            this.notifications.notice(this.t('settings.clientInstallAllNotice', { count: result.installed.length }))
+        } else if (result.failed.length === 0) {
+            this.notifications.notice(this.t('settings.clientNoneDetectedNotice'))
+        }
+        if (result.failed.length > 0) {
+            const statuses = this.inspectAiClients()
+            const first = result.failed[0]
+            const clientName = statuses.find(item => item.id === first.id)?.name ?? first.id
+            this.notifications.error(this.t('settings.clientInstallFailed', {
+                name: clientName,
+                error: first.error,
+            }))
+        }
+        return result
     }
 
     getTabId (tab: BaseTabComponent): string {

@@ -83,6 +83,7 @@ export function renderTopTriggerButton (
 export class SpaceOverviewController {
     private headerEl: HTMLElement | null = null
     private mcpStatusEl: HTMLSpanElement | null = null
+    private registerAiBtnEl: HTMLButtonElement | null = null
     private countEl: HTMLSpanElement | null = null
     private menuBtnEl: HTMLButtonElement | null = null
     private closeBtnEl: HTMLButtonElement | null = null
@@ -93,6 +94,8 @@ export class SpaceOverviewController {
     private readonly tiles = new Map<string, TileRefs>()
 
     private menuOpen = false
+    private aiSynced = false
+    private aiSyncTimer: ReturnType<typeof setTimeout> | null = null
     private docListenerBound = false
     private latestBridge: TabbySpaceBridge | null = null
     private latestCallbacks: SpaceOverviewCallbacks | null = null
@@ -135,6 +138,10 @@ export class SpaceOverviewController {
             document.removeEventListener('click', this.handleDocClick)
             this.docListenerBound = false
         }
+        if (this.aiSyncTimer) {
+            clearTimeout(this.aiSyncTimer)
+            this.aiSyncTimer = null
+        }
         this.tiles.clear()
     }
 
@@ -175,7 +182,12 @@ export class SpaceOverviewController {
         const mcpStatus = document.createElement('span')
         mcpStatus.className = 'ts-mcp-status'
         this.mcpStatusEl = mcpStatus
-        left.appendChild(mcpStatus)
+        const registerAiBtn = document.createElement('button')
+        registerAiBtn.type = 'button'
+        registerAiBtn.className = 'ts-btn ts-ai-sync-btn ts-ov-register-btn'
+        registerAiBtn.addEventListener('click', () => this.triggerRegisterAi())
+        this.registerAiBtnEl = registerAiBtn
+        left.append(mcpStatus, registerAiBtn)
 
         const center = document.createElement('div')
         center.className = 'ts-ov-header-center'
@@ -257,7 +269,40 @@ export class SpaceOverviewController {
             }
             this.mcpStatusEl.replaceChildren(sq, text)
         }
+        if (this.registerAiBtnEl) {
+            this.registerAiBtnEl.textContent = this.aiSynced ? t('mcp.registerAiDone') : t('mcp.registerAiBtn')
+            this.registerAiBtnEl.title = t('mcp.registerAiTitle')
+            this.registerAiBtnEl.classList.toggle('is-synced', this.aiSynced)
+        }
         this.renderManageMenu(bridge, snapshot)
+    }
+
+    private triggerRegisterAi (): void {
+        if (!this.latestBridge) {
+            return
+        }
+        const res = this.latestBridge.registerAllDetectedAiClients()
+        if (res.installed.length > 0 && res.failed.length === 0) {
+            this.aiSynced = true
+            this.syncRegisterAiButton()
+            if (this.aiSyncTimer) {
+                clearTimeout(this.aiSyncTimer)
+            }
+            this.aiSyncTimer = setTimeout(() => {
+                this.aiSynced = false
+                this.syncRegisterAiButton()
+            }, 1800)
+        }
+    }
+
+    private syncRegisterAiButton (): void {
+        if (!this.latestBridge || !this.registerAiBtnEl) {
+            return
+        }
+        this.registerAiBtnEl.textContent = this.aiSynced
+            ? this.latestBridge.t('mcp.registerAiDone')
+            : this.latestBridge.t('mcp.registerAiBtn')
+        this.registerAiBtnEl.classList.toggle('is-synced', this.aiSynced)
     }
 
     private renderManageMenu (bridge: TabbySpaceBridge, snapshot: SpaceSnapshot): void {
@@ -277,6 +322,9 @@ export class SpaceOverviewController {
                 this.setMenuOpen(false)
             })
         const items: HTMLElement[] = [
+            item(t('overview.menuRegisterAi'), t('common.run'), () => {
+                this.triggerRegisterAi()
+            }),
             item(
                 t('overview.menuApproval'),
                 cfg.approvalMode === 'approve' ? t('approval.modeApprove') : t('approval.modeAuto'),

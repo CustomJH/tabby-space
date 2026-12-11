@@ -31,6 +31,10 @@ const AUDIT_CASES = [
     { name: 'agent-delegated-760', screen: 'agent-delegated', width: 760, height: 520 },
     { name: 'agent-delegated-980', screen: 'agent-delegated', width: 980, height: 520 },
     { name: 'agent-busy-760', screen: 'agent-busy', width: 760, height: 520 },
+    { name: 'agent-standby-760', screen: 'agent-standby', width: 760, height: 520 },
+    { name: 'agent-dracula-760', screen: 'agent-busy', width: 760, height: 520, theme: 'dracula' },
+    { name: 'agent-gruvbox-760', screen: 'agent-busy', width: 760, height: 520, theme: 'gruvbox' },
+    { name: 'agent-solarized-light-760', screen: 'agent-busy', width: 760, height: 520, theme: 'solarized-light' },
     { name: 'modal-500', screen: 'modal', width: 500, height: 520 },
     { name: 'modal-680', screen: 'modal', width: 680, height: 520 },
 ]
@@ -44,7 +48,7 @@ function extractSettingsCss () {
     return match[1]
 }
 
-function buildSettingsRendererSnippet () {
+function buildClientRowsSnippet () {
     return `
 function escapeHtml (str: string): string {
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -77,27 +81,31 @@ function renderClientRowsHtml (t: (k: MessageKey) => string): string {
                 \${(c.state === 'installed' || c.state === 'outdated') ? \`<button type="button" class="ts-s-btn ts-s-btn-danger">\${escapeHtml(t('settings.clientRemoveBtn'))}</button>\` : ''}
             </div>
         </div>\`).join('')
+}`
 }
 
-function renderSettingsHtml (lang: 'ko' | 'en'): string {
-    const t = createTranslator(lang, '')
+function buildSettingsSec1Snippet () {
+    return `
+function renderSettingsSec1Html (t: (k: MessageKey, v?: Record<string, string | number>) => string): string {
     return \`
-    <div class="ts-settings">
-        <header class="ts-settings-head">
-            <div>
-                <h3 class="ts-settings-title">Spaces &amp; MCP</h3>
-                <p class="ts-settings-sub">\${escapeHtml(t('settings.subtitle'))}</p>
-            </div>
-            <div class="ts-server-badge is-live">
-                <span class="ts-status-sq"></span><span>\${escapeHtml(t('mcp.running'))}</span><span class="ts-mono">:14232</span>
-            </div>
-        </header>
         <section class="ts-section">
             <div class="ts-section-head">
                 <h5 class="ts-section-title">\${escapeHtml(t('settings.sec1Title'))}</h5>
                 <div class="ts-section-actions">
-                    <span class="ts-mono ts-muted">http://127.0.0.1:14232/mcp</span>
+                    <span class="ts-muted">\${escapeHtml(t('mcp.loopbackOnly'))}</span>
                     <button type="button" class="ts-s-btn">\${escapeHtml(t('mcp.restart'))}</button>
+                </div>
+            </div>
+            <div class="ts-endpoint-card">
+                <div class="ts-endpoint-main">
+                    <div class="ts-endpoint-primary">
+                        <span class="ts-endpoint-label">\${escapeHtml(t('settings.endpointPrimaryLabel'))}</span>
+                        <span class="ts-endpoint-url ts-mono">http://127.0.0.1:14232/space</span>
+                    </div>
+                    <div class="ts-inline-actions">
+                        <button type="button" class="ts-s-btn">\${escapeHtml(t('common.copy'))}</button>
+                        <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('mcp.registerAiBtn'))}</button>
+                    </div>
                 </div>
             </div>
             <div class="ts-spec-row">
@@ -121,15 +129,51 @@ function renderSettingsHtml (lang: 'ko' | 'en'): string {
             </div>
             <div class="ts-spec-row">
                 <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.legacySse'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.legacySseDesc'))}</div></div>
-                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
+                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
             </div>
             <div class="ts-spec-row">
                 <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.authToken'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.authTokenDesc'))}</div></div>
                 <input type="password" class="ts-field ts-field-token" placeholder="\${escapeHtml(t('settings.optionalPlaceholder'))}" />
             </div>
-        </section>
+        </section>\`
+}`
+}
+
+function buildSettingsSec2Snippet () {
+    return `
+function renderSettingsSec2Html (t: (k: MessageKey, v?: Record<string, string | number>) => string): string {
+    return \`
         <section class="ts-section">
-            <div class="ts-section-head"><h5 class="ts-section-title">\${escapeHtml(t('settings.sec2Title'))}</h5></div>
+            <div class="ts-section-head">
+                <h5 class="ts-section-title">\${escapeHtml(t('settings.sec2Title'))}</h5>
+                <div class="ts-section-actions">
+                    <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('settings.installAllDetected', { count: 2 }))}</button>
+                    <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.refreshClients'))}</button>
+                </div>
+            </div>
+            <div class="ts-spec-desc ts-sec4-desc">\${escapeHtml(t('settings.sec4Desc'))}</div>
+            <div class="ts-client-table">\${renderClientRowsHtml(t)}</div>
+            <div class="ts-manual-wrap">
+                <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.manualSnippetsToggle'))}</button>
+                <div class="ts-manual-body">
+                    <div class="ts-snippet-tabs" role="tablist">
+                        <button type="button" class="ts-tab-btn is-active">Claude Code</button>
+                        <button type="button" class="ts-tab-btn">Codex CLI</button>
+                        <button type="button" class="ts-tab-btn">Antigravity</button>
+                        <button type="button" class="ts-tab-btn">MCP JSON</button>
+                    </div>
+                </div>
+            </div>
+        </section>\`
+}`
+}
+
+function buildSettingsBottomSectionsSnippet () {
+    return `
+function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Record<string, string | number>) => string): string {
+    return \`
+        <section class="ts-section">
+            <div class="ts-section-head"><h5 class="ts-section-title">\${escapeHtml(t('settings.sec3Title'))}</h5></div>
             <div class="ts-spec-row">
                 <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.approvalMode'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.approvalModeDesc'))}</div></div>
                 <div class="ts-seg-group" role="radiogroup">
@@ -143,7 +187,7 @@ function renderSettingsHtml (lang: 'ko' | 'en'): string {
             </div>
         </section>
         <section class="ts-section">
-            <div class="ts-section-head"><h5 class="ts-section-title">\${escapeHtml(t('settings.sec3Title'))}</h5><span class="ts-mono ts-muted">2</span></div>
+            <div class="ts-section-head"><h5 class="ts-section-title">\${escapeHtml(t('settings.sec4Title'))}</h5><span class="ts-mono ts-muted">2</span></div>
             <div class="ts-spec-row">
                 <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.language'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.languageDesc'))}</div></div>
                 <div class="ts-seg-group" role="radiogroup">
@@ -205,38 +249,44 @@ function renderSettingsHtml (lang: 'ko' | 'en'): string {
                     <label class="ts-seg-opt"><input type="radio" name="tsRailPos" /><span>\${escapeHtml(t('common.right'))}</span></label>
                 </div>
             </div>
-        </section>
-        <section class="ts-section">
-            <div class="ts-section-head">
-                <h5 class="ts-section-title">\${escapeHtml(t('settings.sec4Title'))}</h5>
-                <div class="ts-section-actions">
-                    <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('settings.installAllDetected', { count: 2 }))}</button>
-                    <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.refreshClients'))}</button>
-                </div>
-            </div>
-            <div class="ts-spec-desc ts-sec4-desc">\${escapeHtml(t('settings.sec4Desc'))}</div>
-            <div class="ts-client-table">\${renderClientRowsHtml(t)}</div>
-            <div class="ts-manual-wrap">
-                <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.manualSnippetsToggle'))}</button>
-                <div class="ts-manual-body">
-                    <div class="ts-snippet-tabs" role="tablist">
-                        <button type="button" class="ts-tab-btn is-active">Claude Code</button>
-                        <button type="button" class="ts-tab-btn">Codex CLI</button>
-                        <button type="button" class="ts-tab-btn">Antigravity</button>
-                        <button type="button" class="ts-tab-btn">MCP JSON</button>
-                    </div>
-                </div>
-            </div>
-        </section>
-    </div>\`
+        </section>\`
 }`
 }
 
-function buildBridgeAndMountSnippet (rootPosix, settingsCss) {
+function buildSettingsRendererSnippet () {
+    return [
+        buildClientRowsSnippet(),
+        buildSettingsSec1Snippet(),
+        buildSettingsSec2Snippet(),
+        buildSettingsBottomSectionsSnippet(),
+        `
+function renderSettingsHtml (lang: 'ko' | 'en'): string {
+    const t = createTranslator(lang, '')
+    return \`
+    <div class="ts-settings">
+        <header class="ts-settings-head">
+            <div>
+                <h3 class="ts-settings-title">Spaces &amp; MCP</h3>
+                <p class="ts-settings-sub">\${escapeHtml(t('settings.subtitle'))}</p>
+            </div>
+            <div class="ts-server-badge is-live">
+                <span class="ts-status-sq"></span><span>\${escapeHtml(t('mcp.running'))}</span><span class="ts-mono">:14232</span>
+            </div>
+        </header>
+        \${renderSettingsSec1Html(t)}
+        \${renderSettingsSec2Html(t)}
+        \${renderSettingsBottomHtml(lang, t)}
+    </div>\`
+}`,
+    ].join('\n')
+}
+
+function buildHarnessImportsSnippet (rootPosix, settingsCss) {
     return `
 import { Subject } from 'rxjs'
 import { createTranslator, MessageKey } from '${rootPosix}/src/i18n'
 import { TABBY_SPACE_CSS } from '${rootPosix}/src/ui/styles'
+import { deriveAuroraTokensForScheme, deriveThemePalette, TABBY_SPACE_THEME_STYLE_ID, TabbyColorSchemeLike } from '${rootPosix}/src/ui/themeSync'
 import { SpaceHomeController } from '${rootPosix}/src/ui/spaceHome'
 import { SpaceOverviewController } from '${rootPosix}/src/ui/spacePopover'
 import { SpaceOverlayService } from '${rootPosix}/src/ui/spaceOverlay.service'
@@ -247,12 +297,32 @@ import { DEFAULT_TABBY_SPACE_CONFIG, TabbySpaceConfig } from '${rootPosix}/src/t
 const SETTINGS_CSS = ${JSON.stringify(settingsCss)}
 ${buildSettingsRendererSnippet()}
 
-function createMockBridge (lang: 'ko' | 'en') {
+const AUDIT_THEMES: Record<string, TabbyColorSchemeLike> = {
+    dracula: {
+        name: 'Dracula', foreground: '#f8f8f2', background: '#282a36',
+        colors: ['#21222c', '#ff5555', '#50fa7b', '#f1fa8c', '#bd93f9', '#ff79c6', '#8be9fd', '#f8f8f2'],
+    },
+    gruvbox: {
+        name: 'Gruvbox Dark', foreground: '#ebdbb2', background: '#282828', cursor: '#fe8019',
+        colors: ['#282828', '#cc241d', '#98971a', '#d79921', '#458588', '#b16286', '#689d6a', '#a89984', '#928374', '#fb4934', '#b8bb26', '#fabd2f', '#83a598', '#d3869b', '#8ec07c', '#ebdbb2'],
+    },
+    'solarized-light': {
+        name: 'Solarized Light', foreground: '#657b83', background: '#fdf6e3',
+        colors: ['#073642', '#dc322f', '#859900', '#b58900', '#268bd2', '#d33682', '#2aa198', '#eee8d5'],
+    },
+}`
+}
+
+function buildMockBridgeSnippet () {
+    return `
+function createMockBridge (lang: 'ko' | 'en', themeId?: string) {
+    const scheme = themeId ? AUDIT_THEMES[themeId] ?? null : null
     const cfg: TabbySpaceConfig = { ...DEFAULT_TABBY_SPACE_CONFIG, language: lang, railVisible: true }
     const spaceManager = new SpaceManager()
     const devSpace = spaceManager.createUserSpace('Backend Dev', { color: '#76C9A1' })
     const agentBusy = spaceManager.createAgentSpace('Deploy Watcher')
     spaceManager.setActivity(agentBusy.id, { busy: true, tool: 'exec_command', summary: 'Running terraform plan on prod-cluster' })
+    const agentStandby = spaceManager.createAgentSpace('Code Reviewer')
     const agentDelegated = spaceManager.createAgentSpace('SSH Bastion')
     spaceManager.handOffToUser(agentDelegated.id, 'Complete YubiKey 2FA prompt and return control')
     const agentUser = spaceManager.createAgentSpace('DB Migration')
@@ -260,7 +330,7 @@ function createMockBridge (lang: 'ko' | 'en') {
     const approvalManager = new ApprovalManager()
     const configChanged$ = new Subject<void>()
     let translator = createTranslator(lang, '')
-    const mcpStatus = { state: 'running' as const, port: 14232, mcpUrl: 'http://127.0.0.1:14232/mcp', sseUrl: 'http://127.0.0.1:14232/sse', error: null }
+    const mcpStatus = { state: 'running' as const, port: 14232, mcpUrl: 'http://127.0.0.1:14232/space', sseUrl: 'http://127.0.0.1:14232/sse', error: null }
     return {
         spaceManager, approvalManager,
         mcpServer: { getStatus: () => mcpStatus, subscribeStatus: () => () => {} },
@@ -270,9 +340,12 @@ function createMockBridge (lang: 'ko' | 'en') {
         getResolvedLanguage: () => cfg.language === 'ko' ? 'ko' : 'en',
         t: (key: MessageKey, params?: Record<string, string | number>) => translator(key, params),
         updateConfig: (patch: Partial<TabbySpaceConfig>) => { Object.assign(cfg, patch); if (patch.language) translator = createTranslator(patch.language === 'ko' ? 'ko' : 'en', ''); configChanged$.next() },
-        getActiveThemePalette: () => null,
-        getActiveColorSchemeName: () => 'Tabby Default',
+        getActiveThemePalette: () => deriveThemePalette(scheme),
+        getActiveAuroraTokens: () => null,
+        getActiveColorSchemeName: () => scheme?.name ?? 'Tabby Default',
         getEffectiveApprovalMode: () => 'approve' as const,
+        inspectAiClients: () => [],
+        registerAllDetectedAiClients: () => ({ installed: ['claude-code'], failed: [] }),
         listProfiles: async () => ({
             profiles: [
                 { id: 'local', name: 'OS Default Shell', type: 'local', group: 'Local', host: '/bin/zsh' },
@@ -293,12 +366,16 @@ function createMockBridge (lang: 'ko' | 'en') {
         toggleRail: () => {}, openDefaultTerminalInActiveSpace: async () => {}, openProfileSelectorInActiveSpace: async () => {},
         openProfileByIdInActiveSpace: async () => {}, takeControlByUser: () => {}, returnControlToAgent: () => {},
         closeSpaceFromUi: async () => {}, createAutoUserSpaceAndSwitch: () => {}, decideApproval: () => {}, sweepIdleAgentSpaces: async () => {},
-        devSpace, agentBusy, agentDelegated, agentUser,
+        devSpace, agentBusy, agentStandby, agentDelegated, agentUser,
     }
+}`
 }
 
-;(window as any).__renderAuditScreen = async function (opts: { screen: string, lang: 'ko' | 'en', width: number, height: number, openMenu?: boolean }) {
+function buildRenderScreenTopSnippet () {
+    return `
+;(window as any).__renderAuditScreen = async function (opts: { screen: string, lang: 'ko' | 'en', width: number, height: number, openMenu?: boolean, theme?: string }) {
     document.head.querySelectorAll('style[data-audit]').forEach(s => s.remove())
+    document.getElementById(TABBY_SPACE_THEME_STYLE_ID)?.remove()
     const styleEl = document.createElement('style')
     styleEl.dataset.audit = '1'
     styleEl.textContent = \`
@@ -326,7 +403,7 @@ function createMockBridge (lang: 'ko' | 'en') {
         stage.innerHTML = renderSettingsHtml(opts.lang)
         return
     }
-    const bridge: any = createMockBridge(opts.lang)
+    const bridge: any = createMockBridge(opts.lang, opts.theme)
     stage.style.height = opts.height + 'px'
     if (opts.screen === 'home' || opts.screen === 'home-grouped') {
         const container = document.createElement('div')
@@ -352,6 +429,17 @@ function createMockBridge (lang: 'ko' | 'en') {
         if (opts.openMenu) (ov.querySelector('.ts-menu-wrap button') as HTMLButtonElement | null)?.click()
         return
     }
+    renderAuditAgentScreen(stage, bridge, opts)
+}`
+}
+
+function buildRenderScreenAgentSnippet () {
+    return `
+function renderAuditAgentScreen (stage: HTMLElement, bridge: any, opts: { screen: string, theme?: string }) {
+    const activeScheme = opts.theme ? AUDIT_THEMES[opts.theme] : null
+    const termBg = activeScheme?.background ?? '#070B0E'
+    const termFg = activeScheme?.foreground ?? '#B4C1CD'
+    stage.style.background = termBg
     const appRoot = document.createElement('app-root')
     appRoot.style.cssText = 'display:block;width:100%;height:100%;position:relative;'
     const content = document.createElement('div')
@@ -359,7 +447,7 @@ function createMockBridge (lang: 'ko' | 'en') {
     content.style.cssText = 'width:100%;height:100%;position:relative;'
     const tabBody = document.createElement('tab-body')
     tabBody.className = 'content-tab-active'
-    tabBody.style.cssText = 'position:absolute;inset:0;padding:12px 16px;background:#070B0E;color:#B4C1CD;font:12.5px/1.55 JetBrains Mono,SF Mono,Menlo,monospace;white-space:pre;overflow:hidden;'
+    tabBody.style.cssText = \`position:absolute;inset:0;padding:12px 16px;background:\${termBg};color:\${termFg};font:12.5px/1.55 JetBrains Mono,SF Mono,Menlo,monospace;white-space:pre;overflow:hidden;\`
     tabBody.textContent = [
         'ops@prod-cluster:~$ terraform plan -out=tfplan',
         'module.ingress.kubernetes_deployment.gateway: Refreshing state...',
@@ -376,7 +464,11 @@ function createMockBridge (lang: 'ko' | 'en') {
     content.appendChild(tabBody)
     appRoot.appendChild(content)
     stage.appendChild(appRoot)
-    const targetSpace = opts.screen === 'agent-busy' ? bridge.agentBusy : bridge.agentDelegated
+    const targetSpace = opts.screen === 'agent-busy'
+        ? bridge.agentBusy
+        : opts.screen === 'agent-standby'
+            ? bridge.agentStandby
+            : bridge.agentDelegated
     bridge.spaceManager.registerTab('tab-1', { spaceId: targetSpace.id, label: 'prod-web-01', origin: 'agent' })
     bridge.spaceManager.selectSpace(targetSpace.id)
     const svc = new SpaceOverlayService(bridge)
@@ -391,6 +483,15 @@ function createMockBridge (lang: 'ko' | 'en') {
         if (backdrop) { backdrop.style.position = 'absolute'; stage.appendChild(backdrop) }
     }
 }`
+}
+
+function buildBridgeAndMountSnippet (rootPosix, settingsCss) {
+    return [
+        buildHarnessImportsSnippet(rootPosix, settingsCss),
+        buildMockBridgeSnippet(),
+        buildRenderScreenTopSnippet(),
+        buildRenderScreenAgentSnippet(),
+    ].join('\n')
 }
 
 function buildAuditHtml () {

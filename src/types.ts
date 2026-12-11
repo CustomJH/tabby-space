@@ -153,7 +153,7 @@ export const DEFAULT_TABBY_SPACE_CONFIG: TabbySpaceConfig = {
     mcpEnabled: true,
     mcpPort: DEFAULT_MCP_PORT,
     mcpToolMode: 'adapter',
-    mcpEnableLegacySse: true,
+    mcpEnableLegacySse: false,
     mcpAuthToken: '',
     approvalMode: 'auto',
     approvalTimeoutSec: 120,

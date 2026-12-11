@@ -477,27 +477,50 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     const baseUrl = `http://127.0.0.1:${status.port}`
     const authHeaders = { Authorization: 'Bearer secret-test-token' }
 
-    // 1) Health check works without auth and reports current toolMode
+    // 1) Health check works without auth and reports Streamable HTTP as recommended transport
     const healthRes = await fetch(`${baseUrl}/health`)
     assert.equal(healthRes.status, 200)
-    const health = await healthRes.json() as { ok: boolean, name: string, toolMode: string }
+    const health = await healthRes.json() as { ok: boolean, name: string, version: string, transport: string, recommendedEndpoint: string, toolMode: string }
     assert.equal(health.ok, true)
     assert.equal(health.name, 'tabby-space')
+    assert.equal(health.version, '0.3.0')
+    assert.equal(health.transport, 'streamable-http')
+    assert.equal(health.recommendedEndpoint, `${baseUrl}/space`)
     assert.equal(health.toolMode, 'adapter')
 
+    // 1b) Strict Accept: text/event-stream POST /space client receives SSE-framed Streamable HTTP response
+    const ssePostRes = await fetch(`${baseUrl}/space`, {
+        method: 'POST',
+        headers: {
+            ...authHeaders,
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' }),
+    })
+    assert.equal(ssePostRes.status, 200)
+    assert.match(ssePostRes.headers.get('content-type') ?? '', /text\/event-stream/)
+    const ssePostText = await ssePostRes.text()
+    assert.match(ssePostText, /event: message\ndata: \{"jsonrpc":"2\.0","id":99,"result":\{\}\}/)
+
+    // 1c) Backwards-compatible /mcp alias continues serving Streamable HTTP clients seamlessly
+    const legacyAliasRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 98, method: 'ping' }, authHeaders)
+    assert.equal(legacyAliasRes.status, 200)
+    assert.deepEqual(await legacyAliasRes.json(), { jsonrpc: '2.0', id: 98, result: {} })
+
     // 2) DNS-rebinding Origin guard rejects non-loopback Origin
-    const evilRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 1, method: 'ping' }, {
+    const evilRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 1, method: 'ping' }, {
         ...authHeaders,
         Origin: 'https://evil.example',
     })
     assert.equal(evilRes.status, 403)
 
     // 3) Missing or wrong Bearer token rejected with 401
-    const unauthRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 1, method: 'ping' })
+    const unauthRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 1, method: 'ping' })
     assert.equal(unauthRes.status, 401)
 
     // 4) Streamable HTTP initialize + session header + notification 202
-    const initRes = await rpcPost(`${baseUrl}/mcp`, {
+    const initRes = await rpcPost(`${baseUrl}/space`, {
         jsonrpc: '2.0',
         id: 1,
         method: 'initialize',
@@ -506,10 +529,11 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     assert.equal(initRes.status, 200)
     const sessionId = initRes.headers.get('mcp-session-id')
     assert.ok(sessionId)
-    const initJson = await initRes.json() as { result: { serverInfo: { name: string } } }
+    const initJson = await initRes.json() as { result: { serverInfo: { name: string, version: string } } }
     assert.equal(initJson.result.serverInfo.name, 'tabby-space')
+    assert.equal(initJson.result.serverInfo.version, '0.3.0')
 
-    const notifyRes = await rpcPost(`${baseUrl}/mcp`, {
+    const notifyRes = await rpcPost(`${baseUrl}/space`, {
         jsonrpc: '2.0',
         method: 'notifications/initialized',
     }, { ...authHeaders, 'Mcp-Session-Id': sessionId })
@@ -517,7 +541,7 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
 
     // 5) Full tool workflow: space_create -> tab_open -> exec_command -> hand_off -> blocked -> take_over -> sftp -> finish
     const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
-        const res = await rpcPost(`${baseUrl}/mcp`, {
+        const res = await rpcPost(`${baseUrl}/space`, {
             jsonrpc: '2.0',
             id,
             method: 'tools/call',
@@ -528,12 +552,12 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     }
 
     // Default adapter mode exposes 1 unified tool (`tabby_space`); ?tools=individual exposes all 41 tools.
-    const listAdapterRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, authHeaders)
+    const listAdapterRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, authHeaders)
     const adapterToolsJson = await listAdapterRes.json() as { result: { tools: Array<{ name: string }> } }
     assert.equal(adapterToolsJson.result.tools.length, 1)
     assert.equal(adapterToolsJson.result.tools[0].name, 'tabby_space')
 
-    const listIndividualRes = await rpcPost(`${baseUrl}/mcp?tools=individual`, { jsonrpc: '2.0', id: 201, method: 'tools/list' }, authHeaders)
+    const listIndividualRes = await rpcPost(`${baseUrl}/space?tools=individual`, { jsonrpc: '2.0', id: 201, method: 'tools/list' }, authHeaders)
     const toolsJson = await listIndividualRes.json() as { result: { tools: Array<{ name: string }> } }
     assert.equal(toolsJson.result.tools.length, 41)
     assert.equal(new Set(toolsJson.result.tools.map(tool => tool.name)).size, 41)
@@ -553,7 +577,7 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     assert.equal(adapterFlat.result.structuredContent.spaceClosed, true)
 
     // Streamable HTTP session initialized with ?tools=individual pins individual mode on subsequent calls.
-    const indInitRes = await rpcPost(`${baseUrl}/mcp?tools=individual`, {
+    const indInitRes = await rpcPost(`${baseUrl}/space?tools=individual`, {
         jsonrpc: '2.0',
         id: 205,
         method: 'initialize',
@@ -562,12 +586,12 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     const indSid = indInitRes.headers.get('mcp-session-id')!
     const indInitJson = await indInitRes.json() as { result: { instructions: string } }
     assert.match(indInitJson.result.instructions, /Workflow: call space_create/)
-    const pinnedListRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 206, method: 'tools/list' }, {
+    const pinnedListRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 206, method: 'tools/list' }, {
         ...authHeaders,
         'Mcp-Session-Id': indSid,
     })
     assert.equal(((await pinnedListRes.json()) as { result: { tools: unknown[] } }).result.tools.length, 41)
-    await fetch(`${baseUrl}/mcp`, { method: 'DELETE', headers: { ...authHeaders, 'Mcp-Session-Id': indSid } })
+    await fetch(`${baseUrl}/space`, { method: 'DELETE', headers: { ...authHeaders, 'Mcp-Session-Id': indSid } })
 
     // Direct individual tool calls remain 100% backwards compatible in adapter mode.
     const created = await callTool(3, 'space_create', { name: 'Nginx Audit' })
@@ -596,8 +620,8 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     const finished = await callTool(11, 'space_finish', { spaceId, keep: [] })
     assert.equal(finished.result.structuredContent.spaceClosed, true)
 
-    // 6) DELETE /mcp tears down session cleanly
-    const delRes = await fetch(`${baseUrl}/mcp`, {
+    // 6) DELETE /space tears down session cleanly
+    const delRes = await fetch(`${baseUrl}/space`, {
         method: 'DELETE',
         headers: { ...authHeaders, 'Mcp-Session-Id': sessionId },
     })
@@ -668,11 +692,11 @@ test('McpHttpServer blocks Origin:null, text/plain CSRF, forged Host, terminated
     const baseUrl = `http://127.0.0.1:${status.port}`
 
     // Origin: null (e.g. sandboxed iframe CSRF) must be rejected with 403
-    const nullOriginRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 1, method: 'ping' }, { Origin: 'null' })
+    const nullOriginRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 1, method: 'ping' }, { Origin: 'null' })
     assert.equal(nullOriginRes.status, 403)
 
     // Non-JSON Content-Type (simple CORS POST) must be rejected with 415
-    const textPlainRes = await fetch(`${baseUrl}/mcp`, {
+    const textPlainRes = await fetch(`${baseUrl}/space`, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
@@ -696,26 +720,26 @@ test('McpHttpServer blocks Origin:null, text/plain CSRF, forged Host, terminated
     })
     assert.equal(forgedHostStatus, 403)
 
-    // Terminated session cannot be reused after DELETE /mcp
-    const initRes = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 2, method: 'initialize', params: {} })
+    // Terminated session cannot be reused after DELETE /space
+    const initRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 2, method: 'initialize', params: {} })
     const sid = initRes.headers.get('mcp-session-id')!
-    assert.equal((await fetch(`${baseUrl}/mcp`, { method: 'DELETE', headers: { 'Mcp-Session-Id': sid } })).status, 204)
-    const afterDel = await rpcPost(`${baseUrl}/mcp`, { jsonrpc: '2.0', id: 3, method: 'ping' }, { 'Mcp-Session-Id': sid })
+    assert.equal((await fetch(`${baseUrl}/space`, { method: 'DELETE', headers: { 'Mcp-Session-Id': sid } })).status, 204)
+    const afterDel = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 3, method: 'ping' }, { 'Mcp-Session-Id': sid })
     assert.equal(afterDel.status, 404)
 
     // Empty batch -> 400 -32600; unknown tool -> -32602; non-object params -> -32602
-    assert.equal((await rpcPost(`${baseUrl}/mcp`, [])).status, 400)
-    const unknownTool = await (await rpcPost(`${baseUrl}/mcp`, {
+    assert.equal((await rpcPost(`${baseUrl}/space`, [])).status, 400)
+    const unknownTool = await (await rpcPost(`${baseUrl}/space`, {
         jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'no_such_tool', arguments: {} },
     })).json() as { error: { code: number } }
     assert.equal(unknownTool.error.code, -32602)
 
-    const unknownSftpTool = await (await rpcPost(`${baseUrl}/mcp`, {
+    const unknownSftpTool = await (await rpcPost(`${baseUrl}/space`, {
         jsonrpc: '2.0', id: 401, method: 'tools/call', params: { name: 'sftp_nonexistent', arguments: {} },
     })).json() as { error: { code: number } }
     assert.equal(unknownSftpTool.error.code, -32602)
 
-    const badParams = await (await rpcPost(`${baseUrl}/mcp`, {
+    const badParams = await (await rpcPost(`${baseUrl}/space`, {
         jsonrpc: '2.0', id: 5, method: 'ping', params: ['invalid'],
     })).json() as { error: { code: number } }
     assert.equal(badParams.error.code, -32602)
@@ -743,13 +767,19 @@ test('parseMcpPort validates numbers/strings and McpHttpServer restarts cleanly 
     const second = await server.start({ port: 0 })
     assert.equal(second.state, 'running')
     assert.ok(second.port > 0)
-    assert.equal(second.mcpUrl, `http://127.0.0.1:${second.port}/mcp`)
+    assert.equal(second.mcpUrl, `http://127.0.0.1:${second.port}/space`)
 
     const healthRes = await fetch(`http://127.0.0.1:${second.port}/health`)
     assert.equal(healthRes.status, 200)
-    const body = await healthRes.json() as { ok: boolean, port: number }
+    const body = await healthRes.json() as { ok: boolean, port: number, sseUrl: string | null }
     assert.equal(body.ok, true)
     assert.equal(body.port, second.port)
+    assert.equal(body.sseUrl, null)
+
+    const disabledSseRes = await fetch(`http://127.0.0.1:${second.port}/sse`)
+    assert.equal(disabledSseRes.status, 404)
+    const disabledSseBody = await disabledSseRes.json() as { error: string }
+    assert.match(disabledSseBody.error, /Streamable HTTP \(Recommended\): http:\/\/127\.0\.0\.1:\d+\/space/)
 })
 
 test('McpProtocolHandler dispatches all expanded 21 tools with parameter validation', async () => {

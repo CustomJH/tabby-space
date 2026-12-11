@@ -1,6 +1,6 @@
 {
   "name": "tabby-space",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Multi-space terminal switcher and embedded loopback MCP server for Tabby Terminal, inspired by ego-browser TaskSpaces",
   "keywords": [
     "tabby-plugin",

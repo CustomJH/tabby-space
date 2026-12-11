@@ -93,7 +93,7 @@ const CLIENT_SPECS: readonly ClientSpec[] = [
         name: 'Antigravity (agy)',
         format: 'json',
         rootKey: 'mcpServers',
-        urlField: 'serverUrl',
+        urlField: 'url',
         cliNames: ['agy'],
         resolvePaths: (env) => ({
             configPath: path.join(env.homeDir, '.gemini', 'config', 'mcp_config.json'),
@@ -182,7 +182,7 @@ function resolveEnv (env?: McpInstallerEnv): ResolvedEnv {
 
 function buildTargetUrl (target: McpTargetConfig): string {
     const port = parseMcpPort(target.port) ?? DEFAULT_MCP_PORT
-    return `http://127.0.0.1:${port}/mcp`
+    return `http://127.0.0.1:${port}/space`
 }
 
 function normalizeToken (target: McpTargetConfig): string {
@@ -306,18 +306,22 @@ function inspectJsonClient (
         }
         const rec = entry as Record<string, unknown>
         const urlKey = spec.urlField ?? 'url'
-        const installedUrl = typeof rec[urlKey] === 'string'
+        const hasCanonicalUrl = typeof rec[urlKey] === 'string'
+        const installedUrl = hasCanonicalUrl
             ? rec[urlKey] as string
             : typeof rec.url === 'string'
                 ? rec.url as string
-                : null
+                : typeof rec.serverUrl === 'string'
+                    ? rec.serverUrl as string
+                    : null
         const headers = rec.headers && typeof rec.headers === 'object' && !Array.isArray(rec.headers)
             ? rec.headers as Record<string, unknown>
             : null
         const installedAuth = typeof headers?.Authorization === 'string' ? headers.Authorization : ''
         const expectedAuth = token ? `Bearer ${token}` : ''
         const typeOk = !spec.includeTypeHttp || rec.type === 'http'
-        const matches = installedUrl === targetUrl && installedAuth === expectedAuth && typeOk
+        const noLegacyTransportField = rec.transport === undefined || rec.transport === 'http' || rec.transport === 'streamable-http'
+        const matches = hasCanonicalUrl && installedUrl === targetUrl && installedAuth === expectedAuth && typeOk && noLegacyTransportField
         return { state: matches ? 'installed' : 'outdated', installedUrl, error: null }
     } catch (err) {
         return { state: 'error', installedUrl: null, error: (err as Error).message }
@@ -516,12 +520,18 @@ export function uninstallMcpClient (
     return inspectMcpClients(target, env).find(item => item.id === clientId)!
 }
 
+export interface McpInstallBatchOptions {
+    /** Re-write and re-sync already-installed detected clients as well. */
+    force?: boolean
+}
+
 export function installAllDetectedMcpClients (
     target: McpTargetConfig,
     env?: McpInstallerEnv,
+    options?: McpInstallBatchOptions,
 ): McpInstallBatchResult {
     const statuses = inspectMcpClients(target, env)
-    const targets = statuses.filter(item => item.detected && item.state !== 'installed')
+    const targets = statuses.filter(item => item.detected && (options?.force || item.state !== 'installed'))
     const installed: McpClientId[] = []
     const failed: Array<{ id: McpClientId, error: string }> = []
 

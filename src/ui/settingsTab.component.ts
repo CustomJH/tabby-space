@@ -4,8 +4,6 @@ import { NotificationsService } from 'tabby-core'
 import { TabbySpaceBridge } from '../adapters/tabbyBridge'
 import { exportLocaleTemplate, MessageKey, parseCustomLocalePatch } from '../i18n'
 import {
-    inspectMcpClients,
-    installAllDetectedMcpClients,
     installMcpClient,
     McpClientId,
     McpClientStatus,
@@ -45,12 +43,43 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                 <div class="ts-section-head">
                     <h5 class="ts-section-title">{{ t('settings.sec1Title') }}</h5>
                     <div class="ts-section-actions">
-                        <span class="ts-mono ts-muted" *ngIf="mcpStatus.state === 'running'">{{ mcpStatus.mcpUrl }}</span>
-                        <span class="ts-muted" *ngIf="mcpStatus.state !== 'running'">{{ t('mcp.loopbackOnly') }}</span>
+                        <span class="ts-muted">{{ t('mcp.loopbackOnly') }}</span>
                         <button type="button" class="ts-s-btn" (click)="restartServer()">{{ t('mcp.restart') }}</button>
                     </div>
                 </div>
                 <div *ngIf="mcpStatus.error" class="ts-error-bar">{{ mcpStatus.error }}</div>
+
+                <div class="ts-endpoint-card">
+                    <div class="ts-endpoint-main">
+                        <div class="ts-endpoint-primary">
+                            <span class="ts-endpoint-label">{{ t('settings.endpointPrimaryLabel') }}</span>
+                            <span class="ts-endpoint-url ts-mono" (click)="copyEndpointUrl()">{{ primaryEndpointUrl }}</span>
+                        </div>
+                        <div class="ts-inline-actions">
+                            <button
+                                type="button"
+                                class="ts-s-btn"
+                                [class.is-copied]="endpointCopied"
+                                (click)="copyEndpointUrl()"
+                            >
+                                {{ endpointCopied ? t('common.copied') : t('common.copy') }}
+                            </button>
+                            <button
+                                type="button"
+                                class="ts-s-btn ts-s-btn-primary"
+                                [class.is-copied]="aiBatchSynced"
+                                [title]="t('mcp.registerAiTitle')"
+                                (click)="registerAllAiClients()"
+                            >
+                                {{ aiBatchSynced ? t('mcp.registerAiDone') : t('mcp.registerAiBtn') }}
+                            </button>
+                        </div>
+                    </div>
+                    <div *ngIf="cfg.mcpEnableLegacySse" class="ts-endpoint-fallback">
+                        <span>{{ t('settings.endpointLegacyLabel') }}</span>
+                        <span class="ts-mono">{{ legacySseEndpointUrl }}</span>
+                    </div>
+                </div>
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
@@ -162,6 +191,134 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             <section class="ts-section">
                 <div class="ts-section-head">
                     <h5 class="ts-section-title">{{ t('settings.sec2Title') }}</h5>
+                    <div class="ts-section-actions">
+                        <button
+                            type="button"
+                            class="ts-s-btn ts-s-btn-primary"
+                            [class.is-copied]="aiBatchSynced"
+                            [title]="t('mcp.registerAiTitle')"
+                            (click)="registerAllAiClients()"
+                        >
+                            {{ batchRegisterButtonLabel }}
+                        </button>
+                        <button type="button" class="ts-s-btn" (click)="refreshMcpClients()">
+                            {{ t('settings.refreshClients') }}
+                        </button>
+                    </div>
+                </div>
+
+                <div class="ts-spec-desc ts-sec4-desc">{{ t('settings.sec4Desc') }}</div>
+
+                <div class="ts-client-table">
+                    <div *ngFor="let client of mcpClients" class="ts-client-row">
+                        <div class="ts-client-info">
+                            <div class="ts-client-title-line">
+                                <span class="ts-space-name">{{ client.name }}</span>
+                                <span class="ts-client-tag ts-mono" [class.is-detected]="client.detected">
+                                    {{ client.detected ? t('settings.clientDetected') : t('settings.clientNotDetected') }}
+                                </span>
+                                <span class="ts-client-state" [ngClass]="clientStateClass(client)">
+                                    {{ clientStateLabel(client) }}
+                                </span>
+                            </div>
+                            <div class="ts-client-path ts-mono">{{ client.displayPath }}</div>
+                            <div *ngIf="client.error" class="ts-client-err">{{ client.error }}</div>
+                        </div>
+                        <div class="ts-inline-actions">
+                            <button
+                                *ngIf="client.state !== 'installed'"
+                                type="button"
+                                class="ts-s-btn ts-s-btn-primary"
+                                (click)="installOneClient(client)"
+                            >
+                                {{ client.state === 'outdated' ? t('settings.clientUpdateBtn') : t('settings.clientInstallBtn') }}
+                            </button>
+                            <button
+                                *ngIf="client.state === 'installed' || client.state === 'outdated'"
+                                type="button"
+                                class="ts-s-btn ts-s-btn-danger"
+                                (click)="removeOneClient(client)"
+                            >
+                                {{ t('settings.clientRemoveBtn') }}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="ts-manual-wrap">
+                    <button
+                        type="button"
+                        class="ts-s-btn"
+                        (click)="manualSnippetsOpen = !manualSnippetsOpen"
+                    >
+                        {{ t('settings.manualSnippetsToggle') }}
+                    </button>
+
+                    <div *ngIf="manualSnippetsOpen" class="ts-manual-body">
+                        <div class="ts-snippet-tabs" role="tablist" [attr.aria-label]="t('settings.snippetTabsAria')">
+                            <button
+                                type="button"
+                                role="tab"
+                                class="ts-tab-btn"
+                                [class.is-active]="activeSnippet === 'claude'"
+                                [attr.aria-selected]="activeSnippet === 'claude'"
+                                (click)="selectSnippet('claude')"
+                            >
+                                Claude Code
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                class="ts-tab-btn"
+                                [class.is-active]="activeSnippet === 'codex'"
+                                [attr.aria-selected]="activeSnippet === 'codex'"
+                                (click)="selectSnippet('codex')"
+                            >
+                                Codex CLI
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                class="ts-tab-btn"
+                                [class.is-active]="activeSnippet === 'agy'"
+                                [attr.aria-selected]="activeSnippet === 'agy'"
+                                (click)="selectSnippet('agy')"
+                            >
+                                Antigravity
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                class="ts-tab-btn"
+                                [class.is-active]="activeSnippet === 'json'"
+                                [attr.aria-selected]="activeSnippet === 'json'"
+                                (click)="selectSnippet('json')"
+                            >
+                                MCP JSON
+                            </button>
+                        </div>
+
+                        <div class="ts-snippet-box">
+                            <div class="ts-snippet-bar">
+                                <span class="ts-muted">{{ activeSnippetLabel }}</span>
+                                <button
+                                    type="button"
+                                    class="ts-s-btn"
+                                    [class.is-copied]="copied"
+                                    (click)="copyActiveSnippet()"
+                                >
+                                    {{ copied ? t('common.copied') : t('common.copy') }}
+                                </button>
+                            </div>
+                            <pre class="ts-code ts-mono">{{ activeSnippetText }}</pre>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="ts-section">
+                <div class="ts-section-head">
+                    <h5 class="ts-section-title">{{ t('settings.sec3Title') }}</h5>
                 </div>
 
                 <div class="ts-spec-row">
@@ -219,7 +376,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
             <section class="ts-section">
                 <div class="ts-section-head">
-                    <h5 class="ts-section-title">{{ t('settings.sec3Title') }}</h5>
+                    <h5 class="ts-section-title">{{ t('settings.sec4Title') }}</h5>
                     <span class="ts-mono ts-muted">{{ t('settings.spaceCount', { count: userSpaces.length }) }}</span>
                 </div>
 
@@ -441,135 +598,6 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                     </div>
                 </div>
             </section>
-
-            <section class="ts-section">
-                <div class="ts-section-head">
-                    <h5 class="ts-section-title">{{ t('settings.sec4Title') }}</h5>
-                    <div class="ts-section-actions">
-                        <button
-                            type="button"
-                            class="ts-s-btn ts-s-btn-primary"
-                            [disabled]="pendingDetectedCount === 0"
-                            (click)="installAllDetected()"
-                        >
-                            {{ pendingDetectedCount > 0
-                                ? t('settings.installAllDetected', { count: pendingDetectedCount })
-                                : t('settings.allDetectedSynced') }}
-                        </button>
-                        <button type="button" class="ts-s-btn" (click)="refreshMcpClients()">
-                            {{ t('settings.refreshClients') }}
-                        </button>
-                    </div>
-                </div>
-
-                <div class="ts-spec-desc ts-sec4-desc">{{ t('settings.sec4Desc') }}</div>
-
-                <div class="ts-client-table">
-                    <div *ngFor="let client of mcpClients" class="ts-client-row">
-                        <div class="ts-client-info">
-                            <div class="ts-client-title-line">
-                                <span class="ts-space-name">{{ client.name }}</span>
-                                <span class="ts-client-tag ts-mono" [class.is-detected]="client.detected">
-                                    {{ client.detected ? t('settings.clientDetected') : t('settings.clientNotDetected') }}
-                                </span>
-                                <span class="ts-client-state" [ngClass]="clientStateClass(client)">
-                                    {{ clientStateLabel(client) }}
-                                </span>
-                            </div>
-                            <div class="ts-client-path ts-mono">{{ client.displayPath }}</div>
-                            <div *ngIf="client.error" class="ts-client-err">{{ client.error }}</div>
-                        </div>
-                        <div class="ts-inline-actions">
-                            <button
-                                *ngIf="client.state !== 'installed'"
-                                type="button"
-                                class="ts-s-btn ts-s-btn-primary"
-                                (click)="installOneClient(client)"
-                            >
-                                {{ client.state === 'outdated' ? t('settings.clientUpdateBtn') : t('settings.clientInstallBtn') }}
-                            </button>
-                            <button
-                                *ngIf="client.state === 'installed' || client.state === 'outdated'"
-                                type="button"
-                                class="ts-s-btn ts-s-btn-danger"
-                                (click)="removeOneClient(client)"
-                            >
-                                {{ t('settings.clientRemoveBtn') }}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="ts-manual-wrap">
-                    <button
-                        type="button"
-                        class="ts-s-btn"
-                        (click)="manualSnippetsOpen = !manualSnippetsOpen"
-                    >
-                        {{ t('settings.manualSnippetsToggle') }}
-                    </button>
-
-                    <div *ngIf="manualSnippetsOpen" class="ts-manual-body">
-                        <div class="ts-snippet-tabs" role="tablist" [attr.aria-label]="t('settings.snippetTabsAria')">
-                            <button
-                                type="button"
-                                role="tab"
-                                class="ts-tab-btn"
-                                [class.is-active]="activeSnippet === 'claude'"
-                                [attr.aria-selected]="activeSnippet === 'claude'"
-                                (click)="selectSnippet('claude')"
-                            >
-                                Claude Code
-                            </button>
-                            <button
-                                type="button"
-                                role="tab"
-                                class="ts-tab-btn"
-                                [class.is-active]="activeSnippet === 'codex'"
-                                [attr.aria-selected]="activeSnippet === 'codex'"
-                                (click)="selectSnippet('codex')"
-                            >
-                                Codex CLI
-                            </button>
-                            <button
-                                type="button"
-                                role="tab"
-                                class="ts-tab-btn"
-                                [class.is-active]="activeSnippet === 'agy'"
-                                [attr.aria-selected]="activeSnippet === 'agy'"
-                                (click)="selectSnippet('agy')"
-                            >
-                                Antigravity
-                            </button>
-                            <button
-                                type="button"
-                                role="tab"
-                                class="ts-tab-btn"
-                                [class.is-active]="activeSnippet === 'json'"
-                                [attr.aria-selected]="activeSnippet === 'json'"
-                                (click)="selectSnippet('json')"
-                            >
-                                MCP JSON
-                            </button>
-                        </div>
-
-                        <div class="ts-snippet-box">
-                            <div class="ts-snippet-bar">
-                                <span class="ts-muted">{{ activeSnippetLabel }}</span>
-                                <button
-                                    type="button"
-                                    class="ts-s-btn"
-                                    [class.is-copied]="copied"
-                                    (click)="copyActiveSnippet()"
-                                >
-                                    {{ copied ? t('common.copied') : t('common.copy') }}
-                                </button>
-                            </div>
-                            <pre class="ts-code ts-mono">{{ activeSnippetText }}</pre>
-                        </div>
-                    </div>
-                </div>
-            </section>
         </div>
     `,
     styles: [`
@@ -684,6 +712,58 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             background-color: var(--ts-btn-danger-bg, #2A1617);
             color: var(--ts-state-err, #FF827B);
             font-size: 12px;
+        }
+        .ts-endpoint-card {
+            margin-top: 10px;
+            padding: 10px 12px;
+            border: 1px solid var(--ts-rule, #2C3741);
+            border-left: 3px solid var(--ts-state-run, #75CDF2);
+            border-radius: 2px;
+            background-color: var(--ts-bg-surface, #10161B);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .ts-endpoint-main {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px 12px;
+            flex-wrap: wrap;
+        }
+        .ts-endpoint-primary {
+            display: flex;
+            align-items: baseline;
+            gap: 4px 8px;
+            flex-wrap: wrap;
+            flex: 1 1 240px;
+            min-width: 0;
+        }
+        .ts-endpoint-label {
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--ts-ink-primary, #E7EDF3);
+            white-space: nowrap;
+        }
+        .ts-endpoint-url {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--ts-state-run, #75CDF2);
+            word-break: break-all;
+            cursor: pointer;
+        }
+        .ts-endpoint-url:hover {
+            text-decoration: underline;
+        }
+        .ts-endpoint-fallback {
+            display: flex;
+            align-items: baseline;
+            gap: 4px 8px;
+            flex-wrap: wrap;
+            padding-top: 6px;
+            border-top: 1px solid var(--ts-rule-subtle, #1C252D);
+            font-size: 11.5px;
+            color: var(--ts-ink-secondary, #9AA8B5);
         }
         .ts-spec-row {
             display: flex;
@@ -1019,6 +1099,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             width: 100%;
         }
         .ts-s-btn.is-copied {
+            background-color: var(--ts-bg-surface, #10161B);
             border-color: var(--ts-state-ok, #76C9A1);
             color: var(--ts-state-ok, #76C9A1);
         }
@@ -1127,6 +1208,8 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     portError: string | null = null
     activeSnippet: ClientSnippetTab = 'claude'
     copied = false
+    endpointCopied = false
+    aiBatchSynced = false
     activeSchemeName = ''
     activeThemePreview: ResolvedThemePalette['preview'] | null = null
     localeEditorOpen = false
@@ -1139,6 +1222,8 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     private unsubMcp: (() => void) | null = null
     private unsubSpace: (() => void) | null = null
     private copyResetTimer: ReturnType<typeof setTimeout> | null = null
+    private endpointCopyResetTimer: ReturnType<typeof setTimeout> | null = null
+    private aiBatchResetTimer: ReturnType<typeof setTimeout> | null = null
 
     constructor (
         private readonly bridge: TabbySpaceBridge,
@@ -1199,6 +1284,14 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
             clearTimeout(this.copyResetTimer)
             this.copyResetTimer = null
         }
+        if (this.endpointCopyResetTimer) {
+            clearTimeout(this.endpointCopyResetTimer)
+            this.endpointCopyResetTimer = null
+        }
+        if (this.aiBatchResetTimer) {
+            clearTimeout(this.aiBatchResetTimer)
+            this.aiBatchResetTimer = null
+        }
     }
 
     t (key: MessageKey, vars?: Record<string, string | number>): string {
@@ -1232,8 +1325,54 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
             : this.t('settings.patchNone')
     }
 
+    get detectedClientCount (): number {
+        return this.mcpClients.filter(c => c.detected).length
+    }
+
     get pendingDetectedCount (): number {
         return this.mcpClients.filter(c => c.detected && c.state !== 'installed').length
+    }
+
+    get batchRegisterButtonLabel (): string {
+        if (this.aiBatchSynced) {
+            return this.t('mcp.registerAiDone')
+        }
+        if (this.pendingDetectedCount > 0) {
+            return this.t('settings.installAllDetected', { count: this.pendingDetectedCount })
+        }
+        return this.detectedClientCount > 0
+            ? this.t('settings.reRegisterAllDetected')
+            : this.t('mcp.registerAiBtn')
+    }
+
+    get primaryEndpointUrl (): string {
+        return this.mcpStatus.state === 'running'
+            ? this.mcpStatus.mcpUrl
+            : `http://127.0.0.1:${this.cfg.mcpPort}/space`
+    }
+
+    get legacySseEndpointUrl (): string {
+        return (this.mcpStatus.state === 'running' && this.mcpStatus.sseUrl)
+            ? this.mcpStatus.sseUrl
+            : `http://127.0.0.1:${this.cfg.mcpPort}/sse`
+    }
+
+    async copyEndpointUrl (): Promise<void> {
+        try {
+            await navigator.clipboard.writeText(this.primaryEndpointUrl)
+            this.endpointCopied = true
+            if (this.endpointCopyResetTimer) {
+                clearTimeout(this.endpointCopyResetTimer)
+            }
+            this.endpointCopyResetTimer = setTimeout(() => {
+                this.zone.run(() => {
+                    this.endpointCopied = false
+                })
+            }, 1800)
+            this.notifications.notice(this.t('settings.copySuccess'))
+        } catch {
+            this.notifications.error(this.t('settings.copyFailed'))
+        }
     }
 
     get activeSnippetLabel (): string {
@@ -1250,7 +1389,7 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     }
 
     get activeSnippetText (): string {
-        const url = `http://127.0.0.1:${this.cfg.mcpPort}/mcp`
+        const url = `http://127.0.0.1:${this.cfg.mcpPort}/space`
         if (this.activeSnippet === 'claude') {
             return this.cfg.mcpAuthToken.trim()
                 ? `claude mcp add --scope user --transport http tabby-space ${url} --header "Authorization: Bearer <YOUR_TOKEN>"`
@@ -1272,14 +1411,7 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     }
 
     refreshMcpClients (): void {
-        try {
-            this.mcpClients = inspectMcpClients({
-                port: this.cfg.mcpPort,
-                authToken: this.cfg.mcpAuthToken,
-            })
-        } catch {
-            this.mcpClients = []
-        }
+        this.mcpClients = this.bridge.inspectAiClients()
     }
 
     clientStateLabel (client: McpClientStatus): string {
@@ -1314,25 +1446,24 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
         }
     }
 
-    installAllDetected (): void {
-        const result = installAllDetectedMcpClients({
-            port: this.cfg.mcpPort,
-            authToken: this.cfg.mcpAuthToken,
-        })
+    registerAllAiClients (): void {
+        const result = this.bridge.registerAllDetectedAiClients()
         this.refreshMcpClients()
-        if (result.installed.length > 0) {
-            this.notifications.notice(this.t('settings.clientInstallAllNotice', { count: result.installed.length }))
-        } else if (result.failed.length === 0) {
-            this.notifications.notice(this.t('settings.clientInstallAllNone'))
+        if (result.installed.length > 0 && result.failed.length === 0) {
+            this.aiBatchSynced = true
+            if (this.aiBatchResetTimer) {
+                clearTimeout(this.aiBatchResetTimer)
+            }
+            this.aiBatchResetTimer = setTimeout(() => {
+                this.zone.run(() => {
+                    this.aiBatchSynced = false
+                })
+            }, 1800)
         }
-        if (result.failed.length > 0) {
-            const first = result.failed[0]
-            const clientName = this.mcpClients.find(item => item.id === first.id)?.name ?? first.id
-            this.notifications.error(this.t('settings.clientInstallFailed', {
-                name: clientName,
-                error: first.error,
-            }))
-        }
+    }
+
+    installAllDetected (): void {
+        this.registerAllAiClients()
     }
 
     private runClientInstall (clientId: McpClientId, clientName: string): void {

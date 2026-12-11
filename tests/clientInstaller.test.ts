@@ -56,31 +56,31 @@ test('installMcpClient writes exact schemas for all 6 clients while preserving e
     for (const id of allIds) {
         const res = installMcpClient(id, target, env)
         assert.equal(res.state, 'installed', `${id} should be installed`)
-        assert.equal(res.installedUrl, 'http://127.0.0.1:14232/mcp')
+        assert.equal(res.installedUrl, 'http://127.0.0.1:14232/space')
     }
 
     const claudeDoc = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude.json'), 'utf8'))
     assert.equal(claudeDoc.theme, 'dark')
     assert.equal(claudeDoc.mcpServers.existing.url, 'http://127.0.0.1:9999/mcp')
-    assert.deepEqual(claudeDoc.mcpServers['tabby-space'], { type: 'http', url: 'http://127.0.0.1:14232/mcp' })
+    assert.deepEqual(claudeDoc.mcpServers['tabby-space'], { type: 'http', url: 'http://127.0.0.1:14232/space' })
 
     const codexToml = fs.readFileSync(path.join(homeDir, '.codex', 'config.toml'), 'utf8')
     assert.match(codexToml, /# user comment/)
     assert.match(codexToml, /\[mcp_servers\.other\]/)
-    assert.match(codexToml, /\[mcp_servers\.tabby-space\]\nurl = "http:\/\/127\.0\.0\.1:14232\/mcp"/)
+    assert.match(codexToml, /\[mcp_servers\.tabby-space\]\nurl = "http:\/\/127\.0\.0\.1:14232\/space"/)
 
     const agyDoc = JSON.parse(fs.readFileSync(path.join(homeDir, '.gemini', 'config', 'mcp_config.json'), 'utf8'))
     assert.equal(agyDoc.mcpServers.keepme.url, 'http://127.0.0.1:7777/mcp')
-    assert.deepEqual(agyDoc.mcpServers['tabby-space'], { serverUrl: 'http://127.0.0.1:14232/mcp' })
+    assert.deepEqual(agyDoc.mcpServers['tabby-space'], { url: 'http://127.0.0.1:14232/space' })
 
     const windsurfDoc = JSON.parse(fs.readFileSync(path.join(homeDir, '.codeium', 'windsurf', 'mcp_config.json'), 'utf8'))
-    assert.deepEqual(windsurfDoc.mcpServers['tabby-space'], { serverUrl: 'http://127.0.0.1:14232/mcp' })
+    assert.deepEqual(windsurfDoc.mcpServers['tabby-space'], { serverUrl: 'http://127.0.0.1:14232/space' })
 
     const vscodeDoc = JSON.parse(fs.readFileSync(
         path.join(homeDir, 'Library', 'Application Support', 'Code', 'User', 'mcp.json'),
         'utf8',
     ))
-    assert.deepEqual(vscodeDoc.servers['tabby-space'], { type: 'http', url: 'http://127.0.0.1:14232/mcp' })
+    assert.deepEqual(vscodeDoc.servers['tabby-space'], { type: 'http', url: 'http://127.0.0.1:14232/space' })
 })
 
 test('detects port/token drift as outdated, updates cleanly, and uninstalls without harming siblings', (t) => {
@@ -134,10 +134,31 @@ test('installAllDetectedMcpClients targets only detected clients and fails close
     // Corrupted user file must remain untouched.
     assert.equal(fs.readFileSync(path.join(homeDir, '.codeium', 'windsurf', 'mcp_config.json'), 'utf8'), '{broken json')
 
-    // Legacy Antigravity entries using 'url' instead of 'serverUrl' are also recognized as installed.
+    // Legacy Antigravity entries using 'serverUrl', '/sse', or older '/mcp' path are flagged as outdated and upgraded to '/space'.
+    fs.writeFileSync(path.join(homeDir, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({
+        mcpServers: { 'tabby-space': { serverUrl: 'http://127.0.0.1:14232/sse' } },
+    }, null, 2))
+    const agyLegacyStatus = inspectMcpClients({ port: 14232 }, env).find(item => item.id === 'agy')
+    assert.equal(agyLegacyStatus?.state, 'outdated')
+    assert.equal(agyLegacyStatus?.installedUrl, 'http://127.0.0.1:14232/sse')
+
     fs.writeFileSync(path.join(homeDir, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({
         mcpServers: { 'tabby-space': { url: 'http://127.0.0.1:14232/mcp' } },
     }, null, 2))
-    const agyStatus = inspectMcpClients({ port: 14232 }, env).find(item => item.id === 'agy')
-    assert.equal(agyStatus?.state, 'installed')
+    const agyOldPathStatus = inspectMcpClients({ port: 14232 }, env).find(item => item.id === 'agy')
+    assert.equal(agyOldPathStatus?.state, 'outdated')
+    assert.equal(agyOldPathStatus?.installedUrl, 'http://127.0.0.1:14232/mcp')
+
+    const agyUpgraded = installMcpClient('agy', { port: 14232 }, env)
+    assert.equal(agyUpgraded.state, 'installed')
+    const agyUpgradedDoc = JSON.parse(fs.readFileSync(path.join(homeDir, '.gemini', 'config', 'mcp_config.json'), 'utf8'))
+    assert.deepEqual(agyUpgradedDoc.mcpServers['tabby-space'], { url: 'http://127.0.0.1:14232/space' })
+
+    // Default batch install skips already-installed clients, whereas force: true re-syncs all detected clients.
+    const defaultSecondPass = installAllDetectedMcpClients({ port: 14232 }, env)
+    assert.deepEqual(defaultSecondPass.installed, [])
+    const forcedResync = installAllDetectedMcpClients({ port: 14232 }, env, { force: true })
+    assert.deepEqual(forcedResync.installed.sort(), ['agy', 'claude-code', 'cursor'])
+    assert.equal(forcedResync.failed.length, 1)
+    assert.equal(forcedResync.failed[0].id, 'windsurf')
 })

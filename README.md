@@ -35,7 +35,7 @@ Organize local shell and SSH tabs into separate user spaces (`Main`, `Space 2`, 
 - Runs inside Tabby on `127.0.0.1` only (no external daemon required).
 - **Single Adapter Mode (default)**: exposes a single unified `tabby_space` tool (`{ action, params }`) covering all 41 operations plus `action: "help"`. Approve `tabby_space` once in `agy`, Claude Code, Codex, or Cursor to use every action without repeated per-tool approval prompts. Direct calls to all 41 tool names remain supported, and you can switch to exposing all 41 individual tools anytime in `Settings -> Spaces & MCP` (or per request via `?tools=individual`).
 - Change the listening port anytime (`1024-65535`) from `Settings -> Spaces & MCP` with instant restart and client drift detection.
-- Supports Streamable HTTP (`http://127.0.0.1:14232/mcp`), legacy SSE (`http://127.0.0.1:14232/sse`), and health checks (`GET /health`).
+- **Streamable HTTP (Recommended)**: `http://127.0.0.1:14232/space` is the primary transport enabled out of the box (`/mcp` is also accepted as a backwards-compatible alias), with `GET /health` for status checks and an optional Legacy SSE (`/sse`) fallback toggle in Settings for older SSE-only clients.
 - Rejects non-loopback `Origin` headers to defend against DNS rebinding, supports an optional Bearer auth token, and strips SSH passwords, passphrases, and private keys from `profile_list`.
 
 ### Command Approval Policy
@@ -68,8 +68,10 @@ npm run install:tabby
 
 ## Connect MCP Clients (Default Port `14232`)
 
+**Streamable HTTP (Recommended):** `http://127.0.0.1:14232/space`
+
 ### One-Click Auto-Install Inside Tabby (Recommended)
-Open `Settings -> Spaces & MCP -> 4. MCP Client Auto-Install`. `tabby-space` automatically detects installed clients on your machine and registers or updates them with one click (while preserving all existing servers and comments):
+Open `Settings -> Spaces & MCP -> 2. MCP Client Connect & Auto-Install`. `tabby-space` automatically detects installed clients on your machine and registers the Streamable HTTP endpoint (`http://127.0.0.1:14232/space`) with one click (while preserving all existing servers and comments):
 
 - **Claude Code** (`~/.claude.json`)
 - **Codex CLI** (`~/.codex/config.toml`)
@@ -78,23 +80,23 @@ Open `Settings -> Spaces & MCP -> 4. MCP Client Auto-Install`. `tabby-space` aut
 - **Windsurf** (`~/.codeium/windsurf/mcp_config.json`)
 - **VS Code** (`User/mcp.json`)
 
-Click **Install all detected** to configure every detected client at once, or click **Install / Update / Remove** per client. If you change the port or Bearer token later, affected clients are flagged as `Needs update`.
+Click **Register AI** on the Start Page, Multi-Space Overview (`Manage` menu or top bar), or `Settings -> Spaces & MCP` (right next to the `/space` endpoint URL or in Section 2) to register or re-sync every detected AI client at once, or click **Install / Update / Remove** per client. If you change the port or Bearer token later, affected clients are flagged as `Needs update`.
 
 ### Manual CLI / JSON Setup
 
 #### Claude Code
 ```bash
-claude mcp add --scope user --transport http tabby-space http://127.0.0.1:14232/mcp
+claude mcp add --scope user --transport http tabby-space http://127.0.0.1:14232/space
 ```
 
 #### Codex CLI
 ```bash
-codex mcp add tabby-space --url http://127.0.0.1:14232/mcp
+codex mcp add tabby-space --url http://127.0.0.1:14232/space
 ```
 
 #### Antigravity (`agy`)
 ```bash
-agy mcp add tabby-space http://127.0.0.1:14232/mcp
+agy mcp add tabby-space http://127.0.0.1:14232/space
 ```
 
 #### MCP JSON (Cursor / Antigravity / Other Clients)
@@ -103,7 +105,7 @@ agy mcp add tabby-space http://127.0.0.1:14232/mcp
   "mcpServers": {
     "tabby-space": {
       "type": "http",
-      "url": "http://127.0.0.1:14232/mcp"
+      "url": "http://127.0.0.1:14232/space"
     }
   }
 }
@@ -143,7 +145,7 @@ Tabby 터미널에 사용자 다중 스페이스와 AI 에이전트 전용 스�
 - **Tabby 색상 구성 실시간 연동**: Tabby 설정의 `색상 구성`(다크·라이트·자동·커스텀)과 `외관 -> 테마`를 바꾸면 시작 화면, 멀티 스페이스, 터미널 미리보기, 32px 에이전트 바, 승인 패널, 모달, 측면 레일, 설정 화면 색상이 즉시 함께 바뀝니다. 원하면 `Tabby 색상 구성 연동`을 꺼서 기본 다크 팔레트로 고정할 수 있습니다.
 - **영문·한국어 언어 지원 및 사용자 언어 패치(JSON)**: 기본값 `자동 (Tabby)`으로 Tabby 언어 설정을 자동 감지하며, 설정이나 오버뷰 `관리` 메뉴에서 `한국어`·`English`를 바로 전환할 수 있습니다. `Spaces & MCP` 설정에서 `템플릿 복사`로 전체 키 JSON을 내려받아 수정한 뒤 `JSON 불러오기`나 직접 편집으로 사용자 언어 패치를 적용할 수 있습니다.
 - **에이전트 전용 스페이스, 오로라 효과 및 제어권 보호**: 에이전트 스페이스 상단에 32px 도킹 상태 바가 표시되고 터미널 영역이 아래로 밀려 출력 행을 가리지 않습니다. 에이전트가 동작 중인 스페이스에서는 터미널 본문을 가리지 않는 테마 연동 오로라 테두리와 가장자리 커튼이 표시되며, 수동 위임 시 앰버 톤으로 바뀌고 사용자 제어 시 꺼집니다. 사용자가 에이전트 터미널에 직접 입력하거나 `직접 제어`를 누르면 즉시 사용자 제어로 전환됩니다. SSH 2FA나 비밀번호 입력이 필요할 때는 `space_hand_off`로 사용자에게 넘기고, 완료 후 `space_take_over`로 이어받습니다.
-- **내장 루프백 MCP 서버 (기본 포트 `14232`, 단일 어댑터 기본값)**: 별도 데몬 없이 `127.0.0.1` 루프백 전용으로 Streamable HTTP(`/mcp`), 레거시 SSE(`/sse`), 상태 확인(`/health`)을 제공합니다. 기본값인 **단일 어댑터 모드(`tabby_space` 1개 도구)**를 쓰면 Antigravity(`agy`), Claude Code, Codex, Cursor에서 도구 허용을 한 번만 승인해도 41개 기능 전체(`action` + `params`, `action: "help"` 포함)를 반복 팝업 없이 사용할 수 있으며, 설정에서 41개 개별 도구 노출로 언제든 전환할 수 있습니다.
+- **내장 루프백 MCP 서버 (기본 포트 `14232`, Streamable HTTP 기본·단일 어댑터 기본값)**: 별도 데몬 없이 `127.0.0.1` 루프백 전용으로 **Streamable HTTP (권장): `http://127.0.0.1:14232/space`**(기존 `/mcp` 경로도 하위 호환 지원)와 상태 확인(`/health`)을 기본 제공하며, 구버전 전용 레거시 SSE(`/sse`)는 필요할 때만 설정에서 켤 수 있습니다. 기본값인 **단일 어댑터 모드(`tabby_space` 1개 도구)**를 쓰면 Antigravity(`agy`), Claude Code, Codex, Cursor에서 도구 허용을 한 번만 승인해도 41개 기능 전체(`action` + `params`, `action: "help"` 포함)를 반복 팝업 없이 사용할 수 있으며, 설정에서 41개 개별 도구 노출로 언제든 전환할 수 있습니다.
 - **명령 승인 정책**: `자동 실행 (auto)`과 `명령 승인 (approve)`을 전역 또는 스페이스별로 전환할 수 있습니다. 승인 모드에서는 명령 실행, 입력 전송, 연결·분할, SSH 인증 응답, SFTP 변경·전송 전에 승인 카드와 카운트다운이 표시되며 제한 시간 초과 시 안전하게 거절됩니다. 긴급 중단(`command_abort`)과 읽기 전용 상태 조회는 승인 없이 바로 동작합니다.
 - **41개 내장 MCP 기능**: 스페이스 제어(6), 프로필·빠른 연결(2), 탭·분할 패인 관리(11), 터미널 실행·다중 셸(`sentinel`/`powershell`/`cmd`/`raw`)·재연결·SSH MFA 응답·환경 조회(9), SFTP 파일 조작·스트리밍 업로드/다운로드·유휴 채널 자동 복구(13)를 모두 Agent Space 격리 모델 위에서 제공합니다.
 
@@ -156,7 +158,7 @@ Tabby 터미널에 사용자 다중 스페이스와 AI 에이전트 전용 스�
   npm run check
   npm run install:tabby
   ```
-- **원클릭 MCP 클라이언트 자동 설치**: `설정 -> Spaces & MCP -> 4. MCP 클라이언트 원클릭 자동 설치`에서 이 기기에 설치된 Claude Code, Codex CLI, Antigravity(`agy`), Cursor, Windsurf, VS Code를 자동 감지하고 `감지된 항목 전체 설치` 또는 개별 `설치 / 업데이트 / 제거` 버튼으로 바로 등록합니다. 기존 설정과 주석은 그대로 보존됩니다.
+- **원클릭 AI 클라이언트 일괄 등록**: 시작 화면 우측 상단, 멀티 스페이스 오버뷰(상단 바 및 `관리` 메뉴), `설정 -> Spaces & MCP` 상단(`http://127.0.0.1:14232/space` 복사 옆 `AI 일괄 등록`)과 `2. MCP 클라이언트 연결 및 원클릭 설치` 어디서든 클릭 한 번으로 Claude Code, Codex CLI, Antigravity(`agy`), Cursor, Windsurf, VS Code 중 이 PC에 감지된 도구를 모두 일괄 등록·재동기화합니다. 기존 설정과 주석은 그대로 보존됩니다.
 - **동작 확인**: Tabby 재실행 후 `npm run smoke`로 실제 MCP 연결과 명령 실행을 검증합니다.
 
 ## License

@@ -59,6 +59,8 @@ export class SpaceHomeController {
     private focusedIndex = 0
     private visibleProfiles: ProfileSummary[] = []
     private menuOpen = false
+    private aiSynced = false
+    private aiSyncTimer: ReturnType<typeof setTimeout> | null = null
 
     private activeSpace: SpaceRecord | null = null
     private snapshot: SpaceSnapshot | null = null
@@ -132,6 +134,10 @@ export class SpaceHomeController {
         if (this.docListenerBound) {
             document.removeEventListener('click', this.handleDocClick)
             this.docListenerBound = false
+        }
+        if (this.aiSyncTimer) {
+            clearTimeout(this.aiSyncTimer)
+            this.aiSyncTimer = null
         }
     }
 
@@ -486,7 +492,11 @@ export class SpaceHomeController {
 
         const right = document.createElement('div')
         right.className = 'ts-home-telemetry'
-        right.append(this.buildMcpStatus(this.mcpStatus), this.buildOverviewButton(this.snapshot.spaces.length))
+        right.append(
+            this.buildMcpStatus(this.mcpStatus),
+            this.buildRegisterAiButton(),
+            this.buildOverviewButton(this.snapshot.spaces.length),
+        )
         this.headerEl.replaceChildren(left, right)
     }
 
@@ -510,6 +520,35 @@ export class SpaceHomeController {
         }
         el.append(sq, text)
         return el
+    }
+
+    private buildRegisterAiButton (): HTMLButtonElement {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = this.aiSynced ? 'ts-btn ts-ai-sync-btn is-synced' : 'ts-btn ts-ai-sync-btn'
+        btn.title = this.bridge.t('mcp.registerAiTitle')
+        btn.textContent = this.aiSynced
+            ? this.bridge.t('mcp.registerAiDone')
+            : this.bridge.t('mcp.registerAiBtn')
+        btn.addEventListener('click', () => this.triggerRegisterAi())
+        return btn
+    }
+
+    private triggerRegisterAi (): void {
+        const res = this.bridge.registerAllDetectedAiClients()
+        if (res.installed.length > 0 && res.failed.length === 0) {
+            this.aiSynced = true
+            this.renderHeader()
+            if (this.aiSyncTimer) {
+                clearTimeout(this.aiSyncTimer)
+            }
+            this.aiSyncTimer = setTimeout(() => {
+                this.aiSynced = false
+                if (this.visible) {
+                    this.renderHeader()
+                }
+            }, 1800)
+        }
     }
 
     private buildOverviewButton (spaceCount: number): HTMLButtonElement {

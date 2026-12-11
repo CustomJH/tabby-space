@@ -31,7 +31,8 @@ export const TABBY_SPACE_CSS = `
   --ts-backdrop: rgba(7, 11, 14, 0.76);
   --ts-aurora-1: #38BDF8;
   --ts-aurora-2: #34D399;
-  --ts-aurora-3: #818CF8;
+  --ts-aurora-3: #C084FC;
+  --ts-aurora-4: #60A5FA;
   --ts-aurora-wait-1: #F4BA59;
   --ts-aurora-wait-2: #FB923C;
   --ts-aurora-veil-scale: 1;
@@ -273,6 +274,31 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   background-color: var(--ts-btn-danger-hover);
 }
 
+.ts-ai-sync-btn {
+  flex: 0 0 auto;
+  background-color: var(--ts-btn-primary-bg);
+  border-color: color-mix(in srgb, var(--ts-state-run) 62%, var(--ts-rule));
+  color: var(--ts-btn-primary-ink);
+}
+
+.ts-ai-sync-btn:hover {
+  background-color: var(--ts-btn-primary-hover);
+  border-color: var(--ts-focus);
+}
+
+.ts-btn.is-synced,
+.ts-ai-sync-btn.is-synced {
+  background-color: var(--ts-bg-surface);
+  border-color: var(--ts-state-ok);
+  color: var(--ts-state-ok);
+}
+
+.ts-ov-register-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
 .ts-btn:focus-visible,
 .ts-home-row:focus-visible,
 .ts-home-filter:focus-visible,
@@ -371,7 +397,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-home-telemetry {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex: 0 0 auto;
 }
 
@@ -966,6 +992,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   -webkit-app-region: no-drag;
 }
 
+.ts-ov-header-left { gap: 8px; }
 .ts-ov-header-center { justify-content: center; }
 .ts-ov-header-right { justify-content: flex-end; }
 
@@ -1025,14 +1052,15 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   left: 0;
   right: 0;
   height: 2px;
-  background: linear-gradient(90deg, var(--ts-aurora-1), var(--ts-aurora-2), var(--ts-aurora-3));
-  opacity: 0.55;
+  background: linear-gradient(90deg, var(--ts-aurora-1), var(--ts-aurora-2), var(--ts-aurora-3), var(--ts-aurora-4, var(--ts-aurora-1)));
+  opacity: 0.78;
   pointer-events: none;
   z-index: 3;
 }
 
 .ts-ov-tile.is-busy {
   border-color: var(--ts-aurora-1);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ts-aurora-2) 45%, transparent);
 }
 
 .ts-ov-tile.is-busy::before {
@@ -1041,18 +1069,19 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   top: 0;
   left: 0;
   right: 0;
-  height: 2px;
+  height: 2.5px;
   background: linear-gradient(
     90deg,
     var(--ts-aurora-1) 0%,
-    var(--ts-aurora-2) 33%,
-    var(--ts-aurora-3) 66%,
+    var(--ts-aurora-2) 26%,
+    var(--ts-aurora-3) 54%,
+    var(--ts-aurora-4, var(--ts-aurora-1)) 78%,
     var(--ts-aurora-1) 100%
   );
   background-size: 200% 100%;
   pointer-events: none;
   z-index: 3;
-  animation: ts-aurora-beam 3.6s linear infinite;
+  animation: ts-aurora-beam 3.2s linear infinite;
 }
 
 .ts-ov-tile.is-delegated {
@@ -1158,7 +1187,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   color: var(--ts-state-err);
 }
 
-/* 16:10 Real Terminal Preview Body (latest lines anchored clearly, aurora mist only on busy agent tiles) */
+/* 16:10 Real Terminal Preview Body (latest lines anchored clearly, aurora crown on active agent tiles) */
 .ts-ov-screen {
   position: relative;
   aspect-ratio: 16 / 10;
@@ -1172,35 +1201,43 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   justify-content: flex-end;
 }
 
+.ts-ov-tile.is-agent-standby .ts-ov-screen::before,
 .ts-ov-tile.is-busy .ts-ov-screen::before {
   content: '';
   position: absolute;
-  top: -10px;
+  top: 0;
   left: -14%;
   right: -14%;
-  height: 44px;
+  height: 58px;
   pointer-events: none;
   background:
-    radial-gradient(48% 100% at 24% 0%, color-mix(in srgb, var(--ts-aurora-1) 30%, transparent) 0%, transparent 72%),
-    radial-gradient(52% 100% at 54% 0%, color-mix(in srgb, var(--ts-aurora-2) 24%, transparent) 0%, transparent 74%),
-    radial-gradient(46% 100% at 80% 0%, color-mix(in srgb, var(--ts-aurora-3) 24%, transparent) 0%, transparent 72%);
-  opacity: var(--ts-aurora-veil-scale, 1);
+    radial-gradient(38% 100% at 16% 0%, color-mix(in srgb, var(--ts-aurora-1) 46%, transparent) 0%, transparent 76%),
+    radial-gradient(40% 100% at 44% 0%, color-mix(in srgb, var(--ts-aurora-2) 38%, transparent) 0%, transparent 78%),
+    radial-gradient(38% 100% at 72% 0%, color-mix(in srgb, var(--ts-aurora-3) 42%, transparent) 0%, transparent 76%),
+    radial-gradient(34% 100% at 92% 0%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 38%, transparent) 0%, transparent 76%);
+  opacity: calc(0.62 * var(--ts-aurora-veil-scale, 1));
   will-change: transform, opacity;
-  animation: ts-aurora-drift-top 7.5s ease-in-out infinite alternate;
+  animation: ts-aurora-drift-top 12s ease-in-out infinite alternate;
+}
+
+.ts-ov-tile.is-busy .ts-ov-screen::before {
+  opacity: var(--ts-aurora-veil-scale, 1);
+  animation-duration: 6.8s;
 }
 
 .ts-ov-tile.is-delegated .ts-ov-screen::before {
   content: '';
   position: absolute;
-  top: -10px;
+  top: 0;
   left: -10%;
   right: -10%;
-  height: 36px;
+  height: 48px;
   pointer-events: none;
   background:
-    radial-gradient(60% 100% at 35% 0%, color-mix(in srgb, var(--ts-aurora-wait-1) 24%, transparent) 0%, transparent 72%),
-    radial-gradient(50% 100% at 72% 0%, color-mix(in srgb, var(--ts-aurora-wait-2) 18%, transparent) 0%, transparent 72%);
+    radial-gradient(58% 100% at 30% 0%, color-mix(in srgb, var(--ts-aurora-wait-1) 40%, transparent) 0%, transparent 74%),
+    radial-gradient(52% 100% at 74% 0%, color-mix(in srgb, var(--ts-aurora-wait-2) 32%, transparent) 0%, transparent 74%);
   opacity: var(--ts-aurora-veil-scale, 1);
+  animation: ts-aurora-drift-top 9.5s ease-in-out infinite alternate;
 }
 
 .ts-ov-code {
@@ -1315,46 +1352,58 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-agent-bar.is-standby {
-  border-bottom: 1px solid color-mix(in srgb, var(--ts-aurora-1) 48%, var(--ts-rule));
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--ts-aurora-1) 6%, transparent) 0%,
-    color-mix(in srgb, var(--ts-aurora-2) 4%, transparent) 52%,
-    color-mix(in srgb, var(--ts-aurora-3) 6%, transparent) 100%
-  );
-}
-
-.ts-agent-bar.is-busy {
   border-bottom-color: transparent;
   background-image: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--ts-aurora-1) 14%, transparent) 0%,
-    color-mix(in srgb, var(--ts-aurora-2) 10%, transparent) 48%,
-    color-mix(in srgb, var(--ts-aurora-3) 13%, transparent) 100%
+    color-mix(in srgb, var(--ts-aurora-1) 5%, transparent) 0%,
+    color-mix(in srgb, var(--ts-aurora-2) 4%, transparent) 35%,
+    color-mix(in srgb, var(--ts-aurora-3) 5%, transparent) 68%,
+    color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 4%, transparent) 100%
   );
 }
 
+.ts-agent-bar.is-standby::after,
 .ts-agent-bar.is-busy::after {
   content: '';
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 2px;
+  height: 1.5px;
   pointer-events: none;
   background: linear-gradient(
     90deg,
     var(--ts-aurora-1) 0%,
-    var(--ts-aurora-2) 33%,
-    var(--ts-aurora-3) 66%,
+    var(--ts-aurora-2) 26%,
+    var(--ts-aurora-3) 52%,
+    var(--ts-aurora-4, var(--ts-aurora-1)) 78%,
     var(--ts-aurora-1) 100%
   );
   background-size: 200% 100%;
-  animation: ts-aurora-beam 3.2s linear infinite;
+  opacity: 0.8;
+  animation: ts-aurora-beam 8.5s linear infinite;
 }
 
+.ts-agent-bar.is-busy {
+  border-bottom-color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ts-aurora-1) 7%, transparent) 0%,
+    color-mix(in srgb, var(--ts-aurora-2) 5%, transparent) 34%,
+    color-mix(in srgb, var(--ts-aurora-3) 6%, transparent) 68%,
+    color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 5%, transparent) 100%
+  );
+}
+
+.ts-agent-bar.is-busy::after {
+  height: 2.5px;
+  opacity: 1;
+  animation-duration: 2.8s;
+}
+
+.ts-agent-bar.is-standby .ts-accent-bar,
 .ts-agent-bar.is-busy .ts-accent-bar {
-  background: linear-gradient(180deg, var(--ts-aurora-1), var(--ts-aurora-2), var(--ts-aurora-3));
+  background: linear-gradient(180deg, var(--ts-aurora-1), var(--ts-aurora-2), var(--ts-aurora-3), var(--ts-aurora-4, var(--ts-aurora-1)));
 }
 
 .ts-agent-bar.is-delegated {
@@ -1362,8 +1411,8 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   background-color: var(--ts-delegated-bg);
   background-image: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--ts-aurora-wait-1) 12%, transparent) 0%,
-    color-mix(in srgb, var(--ts-aurora-wait-2) 7%, transparent) 55%,
+    color-mix(in srgb, var(--ts-aurora-wait-1) 18%, transparent) 0%,
+    color-mix(in srgb, var(--ts-aurora-wait-2) 12%, transparent) 55%,
     transparent 100%
   );
 }
@@ -1372,7 +1421,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   border-bottom: 2px solid var(--ts-ink-primary);
 }
 
-/* Viewport Perimeter Aurora (GPU-composited, pointer-events:none, center stays 100% clear for terminal text) */
+/* Viewport Perimeter Aurora (GPU-composited, pointer-events:none, center stays clear for terminal text) */
 .ts-agent-aurora {
   position: absolute;
   top: 32px;
@@ -1395,16 +1444,18 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   -webkit-mask-composite: xor;
   mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   mask-composite: exclude;
-  opacity: 0.42;
-  transition: opacity 260ms ease;
+  opacity: 0.84;
+  transition: opacity 240ms ease, padding 240ms ease;
 }
 
 .ts-agent-aurora.is-busy .ts-aurora-frame {
-  opacity: 0.94;
+  padding: 3px;
+  opacity: 1;
 }
 
 .ts-agent-aurora.is-delegated .ts-aurora-frame {
-  opacity: 0.84;
+  padding: 2.5px;
+  opacity: 0.94;
 }
 
 .ts-aurora-frame::before {
@@ -1418,17 +1469,17 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   background: conic-gradient(
     from 0deg,
     var(--ts-aurora-1) 0deg,
-    var(--ts-aurora-2) 96deg,
-    var(--ts-aurora-3) 196deg,
-    color-mix(in srgb, var(--ts-aurora-1) 36%, transparent) 286deg,
+    var(--ts-aurora-2) 92deg,
+    var(--ts-aurora-3) 184deg,
+    var(--ts-aurora-4, var(--ts-aurora-1)) 274deg,
     var(--ts-aurora-1) 360deg
   );
   will-change: transform;
-  animation: ts-aurora-spin 18s linear infinite;
+  animation: ts-aurora-spin 14s linear infinite;
 }
 
 .ts-agent-aurora.is-busy .ts-aurora-frame::before {
-  animation-duration: 7.5s;
+  animation-duration: 6s;
 }
 
 .ts-agent-aurora.is-delegated .ts-aurora-frame::before {
@@ -1436,10 +1487,11 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
     from 0deg,
     var(--ts-aurora-wait-1) 0deg,
     var(--ts-aurora-wait-2) 120deg,
-    color-mix(in srgb, var(--ts-aurora-wait-1) 28%, transparent) 240deg,
+    var(--ts-aurora-wait-1) 240deg,
+    var(--ts-aurora-wait-2) 310deg,
     var(--ts-aurora-wait-1) 360deg
   );
-  animation-duration: 10s;
+  animation-duration: 8.5s;
 }
 
 .ts-aurora-veil {
@@ -1449,55 +1501,124 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-aurora-veil-top {
-  top: -18px;
-  left: -18%;
-  right: -18%;
-  height: 124px;
+  top: 0;
+  left: -14%;
+  right: -14%;
+  height: 118px;
   background:
-    radial-gradient(38% 92% at 18% 0%, color-mix(in srgb, var(--ts-aurora-1) 36%, transparent) 0%, transparent 72%),
-    radial-gradient(44% 98% at 50% 0%, color-mix(in srgb, var(--ts-aurora-2) 28%, transparent) 0%, transparent 74%),
-    radial-gradient(38% 92% at 82% 0%, color-mix(in srgb, var(--ts-aurora-3) 30%, transparent) 0%, transparent 72%);
-  opacity: calc(0.32 * var(--ts-aurora-veil-scale, 1));
-  animation: ts-aurora-drift-top 16s ease-in-out infinite alternate;
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--ts-aurora-1) 30%, transparent) 0%,
+      color-mix(in srgb, var(--ts-aurora-2) 10%, transparent) 24px,
+      transparent 76px
+    ),
+    radial-gradient(30% 88% at 14% 0%, color-mix(in srgb, var(--ts-aurora-1) 46%, transparent) 0%, color-mix(in srgb, var(--ts-aurora-1) 14%, transparent) 42%, transparent 76%),
+    radial-gradient(34% 94% at 40% 0%, color-mix(in srgb, var(--ts-aurora-2) 40%, transparent) 0%, color-mix(in srgb, var(--ts-aurora-2) 12%, transparent) 44%, transparent 78%),
+    radial-gradient(34% 92% at 66% 0%, color-mix(in srgb, var(--ts-aurora-3) 44%, transparent) 0%, color-mix(in srgb, var(--ts-aurora-3) 13%, transparent) 42%, transparent 76%),
+    radial-gradient(30% 88% at 90% 0%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 40%, transparent) 0%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 12%, transparent) 42%, transparent 76%);
+  opacity: calc(0.64 * var(--ts-aurora-veil-scale, 1));
+  animation: ts-aurora-drift-top 13s ease-in-out infinite alternate;
 }
 
 .ts-agent-aurora.is-busy .ts-aurora-veil-top {
-  opacity: calc(1 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 7.5s;
+  opacity: calc(0.96 * var(--ts-aurora-veil-scale, 1));
+  animation-duration: 6.2s;
 }
 
 .ts-agent-aurora.is-delegated .ts-aurora-veil-top {
   background:
-    radial-gradient(46% 94% at 28% 0%, color-mix(in srgb, var(--ts-aurora-wait-1) 30%, transparent) 0%, transparent 72%),
-    radial-gradient(44% 94% at 72% 0%, color-mix(in srgb, var(--ts-aurora-wait-2) 22%, transparent) 0%, transparent 72%);
-  opacity: calc(0.88 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 10.5s;
+    linear-gradient(180deg, color-mix(in srgb, var(--ts-aurora-wait-1) 26%, transparent) 0%, transparent 62px),
+    radial-gradient(44% 90% at 26% 0%, color-mix(in srgb, var(--ts-aurora-wait-1) 42%, transparent) 0%, transparent 74%),
+    radial-gradient(44% 90% at 74% 0%, color-mix(in srgb, var(--ts-aurora-wait-2) 36%, transparent) 0%, transparent 74%);
+  opacity: calc(0.9 * var(--ts-aurora-veil-scale, 1));
+  animation-duration: 8.5s;
+}
+
+.ts-aurora-ribbons {
+  top: 0;
+  left: -12%;
+  right: -12%;
+  height: 112px;
+  background:
+    linear-gradient(
+      106deg,
+      transparent 4%,
+      color-mix(in srgb, var(--ts-aurora-1) 40%, transparent) 13%,
+      transparent 23%,
+      color-mix(in srgb, var(--ts-aurora-2) 36%, transparent) 35%,
+      transparent 46%,
+      color-mix(in srgb, var(--ts-aurora-3) 40%, transparent) 58%,
+      transparent 69%,
+      color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 38%, transparent) 82%,
+      transparent 93%
+    ),
+    linear-gradient(
+      75deg,
+      transparent 10%,
+      color-mix(in srgb, var(--ts-aurora-3) 26%, transparent) 22%,
+      transparent 36%,
+      color-mix(in srgb, var(--ts-aurora-1) 28%, transparent) 52%,
+      transparent 67%,
+      color-mix(in srgb, var(--ts-aurora-2) 26%, transparent) 83%,
+      transparent 95%
+    );
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.58) 28%, rgba(0, 0, 0, 0.14) 62%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.58) 28%, rgba(0, 0, 0, 0.14) 62%, transparent 100%);
+  opacity: calc(0.56 * var(--ts-aurora-veil-scale, 1));
+  animation: ts-aurora-drift-ribbons 11s ease-in-out infinite alternate;
+}
+
+.ts-agent-aurora.is-busy .ts-aurora-ribbons {
+  opacity: calc(0.94 * var(--ts-aurora-veil-scale, 1));
+  animation-duration: 5.4s;
+}
+
+.ts-agent-aurora.is-delegated .ts-aurora-ribbons {
+  background: linear-gradient(
+    104deg,
+    transparent 6%,
+    color-mix(in srgb, var(--ts-aurora-wait-1) 36%, transparent) 20%,
+    transparent 36%,
+    color-mix(in srgb, var(--ts-aurora-wait-2) 32%, transparent) 52%,
+    transparent 68%,
+    color-mix(in srgb, var(--ts-aurora-wait-1) 34%, transparent) 84%,
+    transparent 96%
+  );
+  opacity: calc(0.84 * var(--ts-aurora-veil-scale, 1));
+  animation-duration: 7.8s;
 }
 
 .ts-aurora-veil-edge {
   inset: 0;
+  box-shadow:
+    inset 0 0 18px color-mix(in srgb, var(--ts-aurora-1) 30%, transparent),
+    inset 0 0 6px color-mix(in srgb, var(--ts-aurora-3) 28%, transparent);
   background:
-    linear-gradient(180deg, color-mix(in srgb, var(--ts-aurora-1) 14%, transparent) 0%, transparent 14%),
-    radial-gradient(24% 46% at 0% 38%, color-mix(in srgb, var(--ts-aurora-1) 20%, transparent) 0%, transparent 72%),
-    radial-gradient(24% 46% at 100% 56%, color-mix(in srgb, var(--ts-aurora-3) 20%, transparent) 0%, transparent 72%),
-    radial-gradient(56% 24% at 50% 100%, color-mix(in srgb, var(--ts-aurora-2) 20%, transparent) 0%, transparent 74%);
-  opacity: calc(0.26 * var(--ts-aurora-veil-scale, 1));
-  animation: ts-aurora-breathe 14s ease-in-out infinite alternate;
+    radial-gradient(9% 46% at 0% 28%, color-mix(in srgb, var(--ts-aurora-1) 36%, transparent) 0%, transparent 78%),
+    radial-gradient(8% 42% at 0% 82%, color-mix(in srgb, var(--ts-aurora-2) 28%, transparent) 0%, transparent 78%),
+    radial-gradient(9% 46% at 100% 34%, color-mix(in srgb, var(--ts-aurora-3) 36%, transparent) 0%, transparent 78%),
+    radial-gradient(8% 42% at 100% 84%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 30%, transparent) 0%, transparent 78%),
+    radial-gradient(42% 11% at 26% 100%, color-mix(in srgb, var(--ts-aurora-2) 30%, transparent) 0%, transparent 80%),
+    radial-gradient(42% 11% at 74% 100%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 30%, transparent) 0%, transparent 80%);
+  opacity: calc(0.58 * var(--ts-aurora-veil-scale, 1));
+  animation: ts-aurora-breathe 12s ease-in-out infinite alternate;
 }
 
 .ts-agent-aurora.is-busy .ts-aurora-veil-edge {
-  opacity: calc(0.92 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 9s;
+  opacity: calc(0.95 * var(--ts-aurora-veil-scale, 1));
+  animation-duration: 7s;
 }
 
 .ts-agent-aurora.is-delegated .ts-aurora-veil-edge {
+  box-shadow:
+    inset 0 0 16px color-mix(in srgb, var(--ts-aurora-wait-1) 28%, transparent),
+    inset 0 0 6px color-mix(in srgb, var(--ts-aurora-wait-2) 24%, transparent);
   background:
-    linear-gradient(180deg, color-mix(in srgb, var(--ts-aurora-wait-1) 12%, transparent) 0%, transparent 14%),
-    radial-gradient(24% 42% at 0% 50%, color-mix(in srgb, var(--ts-aurora-wait-1) 16%, transparent) 0%, transparent 72%),
-    radial-gradient(24% 42% at 100% 50%, color-mix(in srgb, var(--ts-aurora-wait-2) 15%, transparent) 0%, transparent 72%),
-    radial-gradient(50% 22% at 50% 100%, color-mix(in srgb, var(--ts-aurora-wait-1) 15%, transparent) 0%, transparent 74%);
-  opacity: calc(0.76 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 11s;
+    radial-gradient(9% 44% at 0% 48%, color-mix(in srgb, var(--ts-aurora-wait-1) 30%, transparent) 0%, transparent 78%),
+    radial-gradient(9% 44% at 100% 48%, color-mix(in srgb, var(--ts-aurora-wait-2) 28%, transparent) 0%, transparent 78%),
+    radial-gradient(48% 11% at 50% 100%, color-mix(in srgb, var(--ts-aurora-wait-1) 28%, transparent) 0%, transparent 80%);
+  opacity: calc(0.84 * var(--ts-aurora-veil-scale, 1));
+  animation-duration: 9.5s;
 }
 
 @keyframes ts-aurora-spin {
@@ -1511,9 +1632,15 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 @keyframes ts-aurora-drift-top {
-  0% { transform: translate3d(-4%, 0, 0) scaleX(0.98); }
-  50% { transform: translate3d(3%, 2px, 0) scaleX(1.04); }
-  100% { transform: translate3d(5%, -1px, 0) scaleX(1); }
+  0% { transform: translate3d(-5%, 0, 0) scaleX(0.98); }
+  50% { transform: translate3d(3%, 3px, 0) scaleX(1.05); }
+  100% { transform: translate3d(6%, -1px, 0) scaleX(1.01); }
+}
+
+@keyframes ts-aurora-drift-ribbons {
+  0% { transform: translate3d(5%, 0, 0) skewX(-5deg) scaleX(1.03); }
+  50% { transform: translate3d(-2%, 2px, 0) skewX(3deg) scaleX(0.99); }
+  100% { transform: translate3d(-6%, 0, 0) skewX(6deg) scaleX(1.04); }
 }
 
 @keyframes ts-aurora-breathe {
@@ -2047,12 +2174,19 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   }
 }
 
+@media (max-width: 640px) {
+  .ts-ov-register-btn {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition-duration: 0ms !important;
   }
   .ts-agent-aurora *,
   .ts-agent-aurora *::before,
+  .ts-agent-aurora *::after,
   .ts-agent-bar::after,
   .ts-ov-tile::before,
   .ts-ov-screen::before,
@@ -2071,6 +2205,7 @@ body.no-animations [class*="ts-"] {
 
 body.no-animations .ts-agent-aurora *,
 body.no-animations .ts-agent-aurora *::before,
+body.no-animations .ts-agent-aurora *::after,
 body.no-animations .ts-agent-bar::after,
 body.no-animations .ts-ov-tile::before,
 body.no-animations .ts-ov-screen::before,

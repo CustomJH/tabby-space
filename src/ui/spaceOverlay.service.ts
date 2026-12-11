@@ -242,6 +242,9 @@ export class SpaceOverlayService implements OnDestroy {
         if (this.themeStyleEl.textContent !== css) {
             this.themeStyleEl.textContent = css
         }
+        if (this.mounted) {
+            this.renderAgentSurface()
+        }
     }
 
     private tryMount (): void {
@@ -638,6 +641,7 @@ export class SpaceOverlayService implements OnDestroy {
         }
         this.auroraEl.style.display = 'block'
         this.auroraEl.style.setProperty('--ts-accent', active.color)
+        applyAuroraInlineTokens(this.auroraEl, this.bridge.getActiveAuroraTokens?.() ?? null)
         this.auroraEl.className = resolveAgentAuroraClass(active)
     }
 
@@ -1097,6 +1101,27 @@ export class SpaceOverlayService implements OnDestroy {
     }
 }
 
+const AURORA_INLINE_KEYS = [
+    '--ts-aurora-1',
+    '--ts-aurora-2',
+    '--ts-aurora-3',
+    '--ts-aurora-4',
+    '--ts-aurora-wait-1',
+    '--ts-aurora-wait-2',
+    '--ts-aurora-veil-scale',
+] as const
+
+function applyAuroraInlineTokens (el: HTMLElement, tokens: Record<string, string> | null): void {
+    for (const key of AURORA_INLINE_KEYS) {
+        const val = tokens?.[key]
+        if (val) {
+            el.style.setProperty(key, val)
+        } else {
+            el.style.removeProperty(key)
+        }
+    }
+}
+
 function createAgentAuroraLayer (): HTMLDivElement {
     const root = document.createElement('div')
     root.className = 'ts-agent-aurora'
@@ -1106,13 +1131,16 @@ function createAgentAuroraLayer (): HTMLDivElement {
     const topVeil = document.createElement('div')
     topVeil.className = 'ts-aurora-veil ts-aurora-veil-top'
 
+    const ribbons = document.createElement('div')
+    ribbons.className = 'ts-aurora-veil ts-aurora-ribbons'
+
     const edgeVeil = document.createElement('div')
     edgeVeil.className = 'ts-aurora-veil ts-aurora-veil-edge'
 
     const frame = document.createElement('div')
     frame.className = 'ts-aurora-frame'
 
-    root.append(topVeil, edgeVeil, frame)
+    root.append(topVeil, ribbons, edgeVeil, frame)
     return root
 }
 

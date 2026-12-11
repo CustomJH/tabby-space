@@ -3,9 +3,13 @@ import test from 'node:test'
 import {
     buildThemeOverrideCss,
     contrastRatio,
+    deriveAuroraTokensForScheme,
     deriveThemePalette,
+    hslToRgb,
+    mixRgb,
     parseCssColor,
     pickContrastCheckColor,
+    rgbToHsl,
     resolveActiveTabbyScheme,
     TabbyColorSchemeLike,
 } from '../src/ui/themeSync'
@@ -51,6 +55,19 @@ const DRACULA: TabbyColorSchemeLike = {
     ],
 }
 
+const GRUVBOX_DARK: TabbyColorSchemeLike = {
+    name: 'Gruvbox Dark',
+    foreground: '#ebdbb2',
+    background: '#282828',
+    cursor: '#fe8019',
+    colors: [
+        '#282828', '#cc241d', '#98971a', '#d79921',
+        '#458588', '#b16286', '#689d6a', '#a89984',
+        '#928374', '#fb4934', '#b8bb26', '#fabd2f',
+        '#83a598', '#d3869b', '#8ec07c', '#ebdbb2',
+    ],
+}
+
 function mustParse (css: string) {
     const parsed = parseCssColor(css)
     assert.ok(parsed, `expected valid color: ${css}`)
@@ -90,6 +107,7 @@ test('deriveThemePalette produces distinct surfaces and readable contrast for da
         assert.ok(parseCssColor(palette.tokens['--ts-aurora-1']))
         assert.ok(parseCssColor(palette.tokens['--ts-aurora-2']))
         assert.ok(parseCssColor(palette.tokens['--ts-aurora-3']))
+        assert.ok(parseCssColor(palette.tokens['--ts-aurora-4']))
         assert.equal(palette.tokens['--ts-aurora-veil-scale'], '1')
     }
 })
@@ -111,7 +129,8 @@ test('deriveThemePalette adapts light color schemes with guaranteed contrast on 
         assert.ok(parseCssColor(palette.tokens['--ts-aurora-1']))
         assert.ok(parseCssColor(palette.tokens['--ts-aurora-2']))
         assert.ok(parseCssColor(palette.tokens['--ts-aurora-3']))
-        assert.equal(palette.tokens['--ts-aurora-veil-scale'], '0.68')
+        assert.ok(parseCssColor(palette.tokens['--ts-aurora-4']))
+        assert.equal(palette.tokens['--ts-aurora-veil-scale'], '0.88')
     }
 
     const override = deriveThemePalette(DRACULA, {
@@ -124,6 +143,73 @@ test('deriveThemePalette adapts light color schemes with guaranteed contrast on 
     assert.equal(override.tokens['--ts-bg-canvas'], '#f5f5f5')
     assert.equal(override.tokens['--ts-term-bg'], '#282a36')
     assert.ok(contrastRatio(mustParse(override.tokens['--ts-state-run']), mustParse(override.tokens['--ts-bg-surface'])) >= 4.5)
+})
+
+test('deriveAuroraTokensForScheme preserves distinct theme hues and vivid chroma across dark, light, and monochrome schemes', () => {
+    const roundTrip = hslToRgb(rgbToHsl({ r: 255, g: 121, b: 198 }))
+    assert.ok(Math.abs(roundTrip.r - 255) <= 2 && Math.abs(roundTrip.g - 121) <= 2 && Math.abs(roundTrip.b - 198) <= 2)
+
+    const dracula = deriveAuroraTokensForScheme(DRACULA)
+    const gruvbox = deriveAuroraTokensForScheme(GRUVBOX_DARK)
+    const solarizedLight = deriveAuroraTokensForScheme(SOLARIZED_LIGHT)
+    assert.ok(dracula && gruvbox && solarizedLight)
+
+    // Dracula keeps hot-pink (--ts-aurora-3 ~ 326deg) and purple (--ts-aurora-4 ~ 265deg) instead of generic blue washout.
+    const draculaPinkHsl = rgbToHsl(mustParse(dracula['--ts-aurora-3']))
+    const draculaPurpleHsl = rgbToHsl(mustParse(dracula['--ts-aurora-4']))
+    assert.ok(draculaPinkHsl.h >= 310 && draculaPinkHsl.h <= 345, `expected pink hue, got ${draculaPinkHsl.h}`)
+    assert.ok(draculaPurpleHsl.h >= 250 && draculaPurpleHsl.h <= 285, `expected purple hue, got ${draculaPurpleHsl.h}`)
+    assert.ok(draculaPinkHsl.s >= 0.66)
+
+    // Gruvbox produces warm chartreuse/olive-gold green (--ts-aurora-2 ~ 50..80deg), distinct from Dracula's mint green (~135deg).
+    const gruvGreenHsl = rgbToHsl(mustParse(gruvbox['--ts-aurora-2']))
+    const dracGreenHsl = rgbToHsl(mustParse(dracula['--ts-aurora-2']))
+    assert.ok(Math.abs(gruvGreenHsl.h - dracGreenHsl.h) > 40)
+
+    // Light scheme aurora stops keep jewel-tone saturation (>= 0.72) and balanced mid-dark lightness (<= 0.50).
+    for (const key of ['--ts-aurora-1', '--ts-aurora-2', '--ts-aurora-3', '--ts-aurora-4']) {
+        const hsl = rgbToHsl(mustParse(solarizedLight[key]))
+        assert.ok(hsl.s >= 0.7, `expected vivid light-theme saturation for ${key}, got ${hsl.s}`)
+        assert.ok(hsl.l >= 0.34 && hsl.l <= 0.5, `expected jewel lightness for ${key}, got ${hsl.l}`)
+    }
+
+    // Monochrome scheme with cursor accent synthesizes 4 separated aurora hues identically in :root and per-scheme helpers.
+    const amberMono: TabbyColorSchemeLike = {
+        name: 'Amber Mono',
+        background: '#12100e',
+        foreground: '#e5d5c5',
+        cursor: '#ff9f1c',
+        colors: ['#12100e', '#888888', '#999999', '#aaaaaa', '#888888', '#999999', '#aaaaaa', '#cccccc'],
+    }
+    const mono = deriveAuroraTokensForScheme(amberMono)
+    const monoRoot = deriveThemePalette(amberMono)
+    assert.ok(mono && monoRoot)
+    const monoSet = new Set([mono['--ts-aurora-1'], mono['--ts-aurora-2'], mono['--ts-aurora-3'], mono['--ts-aurora-4']])
+    assert.equal(monoSet.size, 4)
+    for (const key of ['--ts-aurora-1', '--ts-aurora-2', '--ts-aurora-3', '--ts-aurora-4']) {
+        assert.equal(monoRoot.tokens[key], mono[key])
+    }
+
+    // Single-hue chromatic phosphor CRT palette still separates all 4 aurora stops cleanly.
+    const greenCrt = deriveAuroraTokensForScheme({
+        name: 'Green Phosphor',
+        background: '#051008',
+        foreground: '#66ff88',
+        colors: ['#051008', '#33cc55', '#44dd66', '#55ee77', '#33cc55', '#44dd66', '#55ee77', '#66ff88'],
+    })
+    assert.ok(greenCrt)
+    const crtSet = new Set([greenCrt['--ts-aurora-1'], greenCrt['--ts-aurora-2'], greenCrt['--ts-aurora-3'], greenCrt['--ts-aurora-4']])
+    assert.equal(crtSet.size, 4)
+
+    // Agent status bar text keeps >= 4.5:1 WCAG AA contrast even over peak 7% busy aurora tint across dark and light themes.
+    for (const scheme of [TABBY_DEFAULT_DARK, DRACULA, GRUVBOX_DARK, TABBY_DEFAULT_LIGHT, SOLARIZED_LIGHT]) {
+        const pal = deriveThemePalette(scheme)
+        assert.ok(pal)
+        const surf = mustParse(pal.tokens['--ts-bg-surface'])
+        const tinted = mixRgb(surf, mustParse(pal.tokens['--ts-aurora-1']), 0.07)
+        assert.ok(contrastRatio(mustParse(pal.tokens['--ts-state-run']), tinted) >= 4.5, `bar state contrast < 4.5 on ${scheme.name}`)
+        assert.ok(contrastRatio(mustParse(pal.tokens['--ts-ink-secondary']), tinted) >= 4.5, `bar center contrast < 4.5 on ${scheme.name}`)
+    }
 })
 
 test('TABBY_SPACE_CSS keeps aurora frame centered under reduced motion, honors body.no-animations, and uses accessible rail contrast', () => {

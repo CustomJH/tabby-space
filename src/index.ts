@@ -54,5 +54,11 @@ export {
     uninstallMcpClient,
     installAllDetectedMcpClients,
 } from './mcp/clientInstaller'
+export type {
+    McpClientId,
+    McpClientStatus,
+    McpInstallBatchOptions,
+    McpInstallBatchResult,
+} from './mcp/clientInstaller'
 export { TabbySpaceBridge } from './adapters/tabbyBridge'
 export { SpaceOverlayService } from './ui/spaceOverlay.service'

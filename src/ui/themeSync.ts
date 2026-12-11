@@ -60,14 +60,24 @@ const FALLBACK_RUN: RgbColor = { r: 117, g: 205, b: 242 }
 const FALLBACK_WAIT: RgbColor = { r: 244, g: 186, b: 89 }
 const FALLBACK_OK: RgbColor = { r: 118, g: 201, b: 161 }
 const FALLBACK_ERR: RgbColor = { r: 255, g: 130, b: 123 }
-const FALLBACK_AURORA_1_DARK: RgbColor = { r: 56, g: 189, b: 248 }
-const FALLBACK_AURORA_2_DARK: RgbColor = { r: 52, g: 211, b: 153 }
-const FALLBACK_AURORA_3_DARK: RgbColor = { r: 129, g: 140, b: 248 }
-const FALLBACK_AURORA_1_LIGHT: RgbColor = { r: 2, g: 132, b: 199 }
-const FALLBACK_AURORA_2_LIGHT: RgbColor = { r: 5, g: 150, b: 105 }
-const FALLBACK_AURORA_3_LIGHT: RgbColor = { r: 79, g: 70, b: 229 }
-const FALLBACK_AURORA_WAIT_2_DARK: RgbColor = { r: 251, g: 146, b: 60 }
-const FALLBACK_AURORA_WAIT_2_LIGHT: RgbColor = { r: 217, g: 119, b: 6 }
+const FALLBACK_AURORA_DARK_HUES = [192, 152, 286, 222] as const
+const FALLBACK_AURORA_LIGHT_HUES = [196, 158, 282, 224] as const
+
+export interface HslColor {
+    h: number
+    s: number
+    l: number
+}
+
+export interface AuroraTokenSet {
+    aurora1: RgbColor
+    aurora2: RgbColor
+    aurora3: RgbColor
+    aurora4: RgbColor
+    auroraWait1: RgbColor
+    auroraWait2: RgbColor
+    veilScale: string
+}
 
 function clampByte (value: number): number {
     return Math.max(0, Math.min(255, Math.round(value)))
@@ -200,6 +210,125 @@ function pickAnsiColor (colors: string[] | undefined, index: number, fallback: R
     return parsed ?? fallback
 }
 
+export function rgbToHsl (rgb: RgbColor): HslColor {
+    const r = rgb.r / 255
+    const g = rgb.g / 255
+    const b = rgb.b / 255
+    const max = Math.max(r, g, b)
+    const min = Math.min(r, g, b)
+    const l = (max + min) / 2
+    const d = max - min
+    if (d === 0) {
+        return { h: 0, s: 0, l }
+    }
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+    let h = 0
+    if (max === r) {
+        h = ((g - b) / d + (g < b ? 6 : 0)) * 60
+    } else if (max === g) {
+        h = ((b - r) / d + 2) * 60
+    } else {
+        h = ((r - g) / d + 4) * 60
+    }
+    return { h, s, l }
+}
+
+export function hslToRgb (hsl: HslColor): RgbColor {
+    const h = ((hsl.h % 360) + 360) % 360
+    const s = Math.max(0, Math.min(1, hsl.s))
+    const l = Math.max(0, Math.min(1, hsl.l))
+    const c = (1 - Math.abs(2 * l - 1)) * s
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+    const m = l - c / 2
+    let r1 = 0
+    let g1 = 0
+    let b1 = 0
+    if (h < 60) { r1 = c; g1 = x } else if (h < 120) { r1 = x; g1 = c } else if (h < 180) { g1 = c; b1 = x } else if (h < 240) { g1 = x; b1 = c } else if (h < 300) { r1 = x; b1 = c } else { r1 = c; b1 = x }
+    return {
+        r: clampByte((r1 + m) * 255),
+        g: clampByte((g1 + m) * 255),
+        b: clampByte((b1 + m) * 255),
+    }
+}
+
+function pickVividAnsiCandidate (
+    colors: string[] | undefined,
+    normalIdx: number,
+    brightIdx: number,
+): RgbColor | null {
+    if (!Array.isArray(colors)) {
+        return null
+    }
+    const normal = parseCssColor(colors[normalIdx])
+    const bright = parseCssColor(colors[brightIdx])
+    if (normal && bright) {
+        return rgbToHsl(bright).s > rgbToHsl(normal).s + 0.05 ? bright : mixRgb(normal, bright, 0.45)
+    }
+    return normal ?? bright
+}
+
+function hueDistance (a: number, b: number): number {
+    const diff = Math.abs((((a - b) % 360) + 360) % 360)
+    return diff > 180 ? 360 - diff : diff
+}
+
+function tuneAuroraHsl (hue: number, rawSat: number, rawLight: number, termBg: RgbColor, isDark: boolean): RgbColor {
+    const bgLum = relativeLuminance(termBg)
+    const sat = isDark
+        ? Math.max(0.78, Math.min(0.98, rawSat * 1.18 + 0.12))
+        : Math.max(0.76, Math.min(0.95, rawSat * 1.16 + 0.12))
+    const minLight = isDark ? Math.min(0.60, 0.52 + bgLum * 0.35) : 0.36
+    const maxLight = isDark ? 0.66 : 0.48
+    const light = Math.max(minLight, Math.min(maxLight, rawLight))
+    return hslToRgb({ h: hue, s: sat, l: light })
+}
+
+export function deriveAuroraStopSet (
+    termBg: RgbColor,
+    isDark: boolean,
+    colors: string[] | undefined,
+    seedAccent: RgbColor | null,
+): AuroraTokenSet {
+    const fallbackHues = isDark ? FALLBACK_AURORA_DARK_HUES : FALLBACK_AURORA_LIGHT_HUES
+    const seedHsl = seedAccent ? rgbToHsl(seedAccent) : null
+    const hasChromaticSeed = Boolean(seedHsl && seedHsl.s >= 0.16)
+    const candidates = [
+        pickVividAnsiCandidate(colors, 6, 14) ?? (hasChromaticSeed ? seedAccent : null),
+        pickVividAnsiCandidate(colors, 2, 10),
+        pickVividAnsiCandidate(colors, 5, 13),
+        pickVividAnsiCandidate(colors, 4, 12),
+    ]
+    const seedOffsets = [0, -44, 56, 104]
+    const chosenHues: number[] = []
+    const stops = candidates.map((cand, idx) => {
+        const hsl = cand ? rgbToHsl(cand) : null
+        let hue = (hsl && hsl.s >= 0.12)
+            ? hsl.h
+            : hasChromaticSeed
+                ? (seedHsl!.h + seedOffsets[idx] + 360) % 360
+                : fallbackHues[idx]
+        for (let step = 0; step < 12 && chosenHues.some(prev => hueDistance(prev, hue) < 16); step++) {
+            hue = (hue + 32) % 360
+        }
+        chosenHues.push(hue)
+        return tuneAuroraHsl(hue, hsl && hsl.s >= 0.12 ? hsl.s : 0.78, hsl ? hsl.l : (isDark ? 0.64 : 0.43), termBg, isDark)
+    })
+
+    const waitYellow = pickVividAnsiCandidate(colors, 3, 11) ?? FALLBACK_WAIT
+    const waitRed = pickVividAnsiCandidate(colors, 1, 9) ?? FALLBACK_ERR
+    const yHsl = rgbToHsl(waitYellow)
+    const wait2Mix = rgbToHsl(mixRgb(waitYellow, waitRed, 0.46))
+    return {
+        aurora1: stops[0],
+        aurora2: stops[1],
+        aurora3: stops[2],
+        aurora4: stops[3],
+        auroraWait1: tuneAuroraHsl(yHsl.s >= 0.14 ? yHsl.h : 38, Math.max(0.76, yHsl.s), isDark ? 0.65 : 0.44, termBg, isDark),
+        auroraWait2: tuneAuroraHsl(wait2Mix.s >= 0.14 ? wait2Mix.h : 22, Math.max(0.78, wait2Mix.s), isDark ? 0.62 : 0.43, termBg, isDark),
+        veilScale: isDark ? '1' : '0.88',
+    }
+}
+
 function deriveSurfaceRamp (canvas: RgbColor, inkBase: RgbColor, isDark: boolean): {
     deep: RgbColor
     surface: RgbColor
@@ -241,7 +370,10 @@ interface DerivedPaletteCore {
     aurora1: RgbColor
     aurora2: RgbColor
     aurora3: RgbColor
+    aurora4: RgbColor
+    auroraWait1: RgbColor
     auroraWait2: RgbColor
+    auroraVeilScale: string
     termBg: RgbColor
     termFgSafe: RgbColor
 }
@@ -253,18 +385,20 @@ function derivePaletteCore (
     termFg: RgbColor,
     colors: string[] | undefined,
     accentOverride: RgbColor | null,
+    auroraSeedOverride: RgbColor | null,
 ): DerivedPaletteCore {
     const canvasLum = relativeLuminance(canvas)
     const inkLum = relativeLuminance(inkBase)
     const isDark = canvasLum === inkLum ? canvasLum < 0.5 : canvasLum < inkLum
     const { deep, surface, elevated } = deriveSurfaceRamp(canvas, inkBase, isDark)
     const runRaw = accentOverride ?? pickAnsiColor(colors, 4, FALLBACK_RUN)
-    const stateRun = ensureContrast(runRaw, surface, 4.5)
+    const stateRun = ensureContrast(runRaw, surface, 5.4)
     const focusTarget = isDark ? mixRgb(stateRun, WHITE, 0.2) : mixRgb(stateRun, BLACK, 0.12)
     const stateOk = ensureContrast(pickAnsiColor(colors, 2, FALLBACK_OK), surface, 4.5)
-    const aurora1Raw = mixRgb(pickAnsiColor(colors, 6, isDark ? FALLBACK_AURORA_1_DARK : FALLBACK_AURORA_1_LIGHT), isDark ? FALLBACK_AURORA_1_DARK : FALLBACK_AURORA_1_LIGHT, 0.45)
-    const aurora2Raw = mixRgb(stateOk, isDark ? FALLBACK_AURORA_2_DARK : FALLBACK_AURORA_2_LIGHT, 0.5)
-    const aurora3Raw = mixRgb(pickAnsiColor(colors, 5, isDark ? FALLBACK_AURORA_3_DARK : FALLBACK_AURORA_3_LIGHT), isDark ? FALLBACK_AURORA_3_DARK : FALLBACK_AURORA_3_LIGHT, 0.65)
+    const termBgLum = relativeLuminance(termBg)
+    const termFgLum = relativeLuminance(termFg)
+    const termIsDark = termBgLum === termFgLum ? termBgLum < 0.5 : termBgLum < termFgLum
+    const aurora = deriveAuroraStopSet(termBg, termIsDark, colors, accentOverride ?? auroraSeedOverride)
     return {
         isDark,
         canvas,
@@ -275,17 +409,20 @@ function derivePaletteCore (
         ruleSubtle: mixRgb(canvas, inkBase, isDark ? 0.11 : 0.12),
         inputBorder: mixRgb(canvas, inkBase, isDark ? 0.42 : 0.44),
         inkPrimary: ensureContrast(inkBase, surface, 5.5),
-        inkSecondary: ensureContrast(mixRgb(inkBase, canvas, 0.28), surface, 4.0),
+        inkSecondary: ensureContrast(mixRgb(inkBase, canvas, 0.28), surface, 5.1),
         inkMuted: ensureContrast(mixRgb(inkBase, canvas, 0.46), canvas, 3.0),
         stateRun,
         focus: ensureContrast(focusTarget, surface, 4.5),
         stateWait: ensureContrast(pickAnsiColor(colors, 3, FALLBACK_WAIT), surface, 4.5),
         stateOk,
         stateErr: ensureContrast(pickAnsiColor(colors, 1, FALLBACK_ERR), surface, 4.5),
-        aurora1: ensureContrast(aurora1Raw, termBg, 3.5),
-        aurora2: ensureContrast(aurora2Raw, termBg, 3.5),
-        aurora3: ensureContrast(aurora3Raw, termBg, 3.2),
-        auroraWait2: ensureContrast(isDark ? FALLBACK_AURORA_WAIT_2_DARK : FALLBACK_AURORA_WAIT_2_LIGHT, termBg, 3.5),
+        aurora1: aurora.aurora1,
+        aurora2: aurora.aurora2,
+        aurora3: aurora.aurora3,
+        aurora4: aurora.aurora4,
+        auroraWait1: aurora.auroraWait1,
+        auroraWait2: aurora.auroraWait2,
+        auroraVeilScale: aurora.veilScale,
         termBg,
         termFgSafe: ensureContrast(termFg, termBg, 4.5),
     }
@@ -324,9 +461,10 @@ function buildPaletteTokens (core: DerivedPaletteCore): Record<string, string> {
         '--ts-aurora-1': toHex(core.aurora1),
         '--ts-aurora-2': toHex(core.aurora2),
         '--ts-aurora-3': toHex(core.aurora3),
-        '--ts-aurora-wait-1': toHex(stateWait),
+        '--ts-aurora-4': toHex(core.aurora4),
+        '--ts-aurora-wait-1': toHex(core.auroraWait1),
         '--ts-aurora-wait-2': toHex(core.auroraWait2),
-        '--ts-aurora-veil-scale': isDark ? '1' : '0.68',
+        '--ts-aurora-veil-scale': core.auroraVeilScale,
         '--ts-term-bg': toHex(core.termBg),
         '--ts-term-fg': toHex(core.termFgSafe),
     }
@@ -343,6 +481,7 @@ export function deriveThemePalette (
     if (!canvas || !inkBase) {
         return null
     }
+    const auroraSeed = parseCssColor(scheme?.cursor) ?? parseCssColor(scheme?.colors?.[4])
     const core = derivePaletteCore(
         canvas,
         inkBase,
@@ -350,6 +489,7 @@ export function deriveThemePalette (
         schemeFg ?? inkBase,
         scheme?.colors,
         parseCssColor(surfaceOverride?.accent),
+        auroraSeed,
     )
     const tokens = buildPaletteTokens(core)
     return {
@@ -362,6 +502,32 @@ export function deriveThemePalette (
             ink: tokens['--ts-ink-primary'],
             accent: tokens['--ts-state-run'],
         },
+    }
+}
+
+export function deriveAuroraTokensForScheme (
+    scheme: TabbyColorSchemeLike | null | undefined,
+): Record<string, string> | null {
+    const termBg = parseCssColor(scheme?.background)
+    if (!termBg) {
+        return null
+    }
+    const termFg = parseCssColor(scheme?.foreground)
+    const termBgLum = relativeLuminance(termBg)
+    const termFgLum = termFg ? relativeLuminance(termFg) : null
+    const isDark = termFgLum !== null
+        ? (termBgLum === termFgLum ? termBgLum < 0.5 : termBgLum < termFgLum)
+        : termBgLum < 0.5
+    const seed = parseCssColor(scheme?.cursor) ?? parseCssColor(scheme?.colors?.[4])
+    const aurora = deriveAuroraStopSet(termBg, isDark, scheme?.colors, seed)
+    return {
+        '--ts-aurora-1': toHex(aurora.aurora1),
+        '--ts-aurora-2': toHex(aurora.aurora2),
+        '--ts-aurora-3': toHex(aurora.aurora3),
+        '--ts-aurora-4': toHex(aurora.aurora4),
+        '--ts-aurora-wait-1': toHex(aurora.auroraWait1),
+        '--ts-aurora-wait-2': toHex(aurora.auroraWait2),
+        '--ts-aurora-veil-scale': aurora.veilScale,
     }
 }
 

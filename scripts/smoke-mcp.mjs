@@ -38,7 +38,7 @@ function createMcpClient (baseUrl, token) {
         const body = isNotification
             ? { jsonrpc: '2.0', method, params }
             : { jsonrpc: '2.0', id: ++reqId, method, params }
-        const res = await fetch(`${baseUrl}/mcp`, {
+        const res = await fetch(`${baseUrl}/space`, {
             method: 'POST',
             headers: baseHeaders(),
             body: JSON.stringify(body),
@@ -71,7 +71,7 @@ function createMcpClient (baseUrl, token) {
         if (!sessionId) {
             return
         }
-        await fetch(`${baseUrl}/mcp`, { method: 'DELETE', headers: baseHeaders() }).catch(() => null)
+        await fetch(`${baseUrl}/space`, { method: 'DELETE', headers: baseHeaders() }).catch(() => null)
     }
 
     return { rpc, callTool, closeSession, getSessionId: () => sessionId }
@@ -152,7 +152,7 @@ async function main () {
         const init = await client.rpc('initialize', {
             protocolVersion: '2025-06-18',
             capabilities: {},
-            clientInfo: { name: 'tabby-space-smoke', version: '0.2.0' },
+            clientInfo: { name: 'tabby-space-smoke', version: '0.3.0' },
         })
         assert.equal(init.serverInfo.name, 'tabby-space')
         assert.ok(client.getSessionId(), 'Mcp-Session-Id header missing')

@@ -167,6 +167,16 @@ export class McpHttpServer {
         this.updateStatus('stopped', null)
     }
 
+    private applyCorsHeaders (res: http.ServerResponse, origin: string | undefined): void {
+        if (origin) {
+            res.setHeader('Access-Control-Allow-Origin', origin)
+            res.setHeader('Vary', 'Origin')
+        }
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version')
+        res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version')
+    }
+
     private async handleHttpRequest (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
         const hostHeader = readHeader(req, 'host')
         if (!isAllowedLoopbackHost(hostHeader, this.options.port)) {
@@ -180,14 +190,7 @@ export class McpHttpServer {
             return
         }
 
-        if (origin) {
-            res.setHeader('Access-Control-Allow-Origin', origin)
-            res.setHeader('Vary', 'Origin')
-        }
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version')
-        res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version')
-
+        this.applyCorsHeaders(res, origin)
         if (req.method === 'OPTIONS') {
             res.writeHead(204)
             res.end()
@@ -206,7 +209,9 @@ export class McpHttpServer {
             this.writeJson(res, 200, {
                 ok: true,
                 name: 'tabby-space',
-                version: '0.2.0',
+                version: '0.3.0',
+                transport: 'streamable-http',
+                recommendedEndpoint: this.status.mcpUrl,
                 toolMode: this.protocol.getToolMode(),
                 ...this.getStatus(),
             })
@@ -218,19 +223,26 @@ export class McpHttpServer {
             return
         }
 
-        if (url.pathname === '/mcp') {
+        if (url.pathname === '/space' || url.pathname === '/mcp') {
             await this.handleStreamableMcp(req, res, parseToolModeQuery(url))
             return
         }
 
-        if (this.options.enableLegacySse && url.pathname === '/sse' && req.method === 'GET') {
-            this.handleLegacySse(req, res, parseToolModeQuery(url))
-            return
-        }
-
-        if (this.options.enableLegacySse && url.pathname === '/messages' && req.method === 'POST') {
-            await this.handleLegacyMessage(req, res, url)
-            return
+        if (url.pathname === '/sse' || url.pathname === '/messages') {
+            if (!this.options.enableLegacySse) {
+                this.writeJson(res, 404, {
+                    error: `Legacy SSE (/sse) is disabled. Connect via Streamable HTTP (Recommended): ${this.status.mcpUrl}`,
+                })
+                return
+            }
+            if (url.pathname === '/sse' && req.method === 'GET') {
+                this.handleLegacySse(req, res, parseToolModeQuery(url))
+                return
+            }
+            if (url.pathname === '/messages' && req.method === 'POST') {
+                await this.handleLegacyMessage(req, res, url)
+                return
+            }
         }
 
         this.writeJson(res, 404, { error: `Not found: ${req.method} ${url.pathname}` })
@@ -244,17 +256,7 @@ export class McpHttpServer {
         const headerSessionId = readHeader(req, 'mcp-session-id')
 
         if (req.method === 'DELETE') {
-            if (headerSessionId) {
-                this.sessions.delete(headerSessionId)
-                this.streamableSessionToolModes.delete(headerSessionId)
-                const streams = this.streamableStreams.get(headerSessionId)
-                if (streams) {
-                    for (const c of streams) {
-                        this.closeSseClient(c)
-                    }
-                    this.streamableStreams.delete(headerSessionId)
-                }
-            }
+            this.terminateStreamableSession(headerSessionId)
             res.writeHead(204)
             res.end()
             return
@@ -266,6 +268,7 @@ export class McpHttpServer {
         }
 
         if (req.method !== 'POST') {
+            res.setHeader('Allow', 'GET, POST, DELETE, OPTIONS')
             this.writeJson(res, 405, { error: 'Method Not Allowed' })
             return
         }
@@ -290,21 +293,8 @@ export class McpHttpServer {
         }
 
         const messages = Array.isArray(body) ? body : [body]
-        const isInitialize = messages.some(
-            m => m && typeof m === 'object' && (m as { method?: unknown }).method === 'initialize',
-        )
-
-        let sessionId = headerSessionId
-        if (isInitialize) {
-            if (!sessionId || !this.sessions.has(sessionId)) {
-                sessionId = randomUUID()
-                this.sessions.add(sessionId)
-            }
-            if (toolModeOverride) {
-                this.streamableSessionToolModes.set(sessionId, toolModeOverride)
-            }
-        } else if (sessionId && !this.sessions.has(sessionId)) {
-            this.writeJson(res, 404, { error: 'Unknown or terminated MCP session' })
+        const sessionId = this.resolveStreamableSession(messages, headerSessionId, toolModeOverride, res)
+        if (sessionId === false) {
             return
         }
 
@@ -317,7 +307,58 @@ export class McpHttpServer {
                 responses.push(response)
             }
         }
+        this.writeStreamablePostResponse(req, res, body, responses, sessionId)
+    }
 
+    private terminateStreamableSession (headerSessionId: string | undefined): void {
+        if (!headerSessionId) {
+            return
+        }
+        this.sessions.delete(headerSessionId)
+        this.streamableSessionToolModes.delete(headerSessionId)
+        const streams = this.streamableStreams.get(headerSessionId)
+        if (streams) {
+            for (const c of streams) {
+                this.closeSseClient(c)
+            }
+            this.streamableStreams.delete(headerSessionId)
+        }
+    }
+
+    private resolveStreamableSession (
+        messages: unknown[],
+        headerSessionId: string | undefined,
+        toolModeOverride: McpToolMode | undefined,
+        res: http.ServerResponse,
+    ): string | undefined | false {
+        const isInitialize = messages.some(
+            m => m && typeof m === 'object' && (m as { method?: unknown }).method === 'initialize',
+        )
+        let sessionId = headerSessionId
+        if (isInitialize) {
+            if (!sessionId || !this.sessions.has(sessionId)) {
+                sessionId = randomUUID()
+                this.sessions.add(sessionId)
+            }
+            if (toolModeOverride) {
+                this.streamableSessionToolModes.set(sessionId, toolModeOverride)
+            }
+            return sessionId
+        }
+        if (sessionId && !this.sessions.has(sessionId)) {
+            this.writeJson(res, 404, { error: 'Unknown or terminated MCP session' })
+            return false
+        }
+        return sessionId
+    }
+
+    private writeStreamablePostResponse (
+        req: http.IncomingMessage,
+        res: http.ServerResponse,
+        body: unknown,
+        responses: unknown[],
+        sessionId: string | undefined,
+    ): void {
         if (sessionId) {
             res.setHeader('Mcp-Session-Id', sessionId)
         }
@@ -325,6 +366,22 @@ export class McpHttpServer {
 
         if (responses.length === 0) {
             res.writeHead(202)
+            res.end()
+            return
+        }
+
+        const accept = readHeader(req, 'accept') ?? ''
+        const prefersSseOnly = accept.includes('text/event-stream')
+            && !accept.includes('application/json')
+            && !accept.includes('*/*')
+        if (prefersSseOnly) {
+            res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+            })
+            for (const item of responses) {
+                res.write(`event: message\ndata: ${JSON.stringify(item)}\n\n`)
+            }
             res.end()
             return
         }
@@ -340,7 +397,7 @@ export class McpHttpServer {
     ): void {
         const accept = readHeader(req, 'accept') ?? ''
         if (accept && !accept.includes('text/event-stream') && !accept.includes('*/*')) {
-            this.writeJson(res, 406, { error: 'Not Acceptable: GET /mcp requires text/event-stream' })
+            this.writeJson(res, 406, { error: 'Not Acceptable: GET /space requires text/event-stream' })
             return
         }
         if (headerSessionId && !this.sessions.has(headerSessionId)) {
@@ -525,7 +582,7 @@ export class McpHttpServer {
             state,
             host: LOOPBACK_HOST,
             port: this.options.port,
-            mcpUrl: `${base}/mcp`,
+            mcpUrl: `${base}/space`,
             sseUrl: this.options.enableLegacySse ? `${base}/sse` : null,
             activeSessions: this.sessions.size + this.legacySseClients.size,
             error,
