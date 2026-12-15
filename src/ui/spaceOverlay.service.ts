@@ -588,12 +588,21 @@ export class SpaceOverlayService implements OnDestroy {
         const statusLabel = describeSpaceRailStatus(space, t)
         btn.title = t('rail.tabCountTitle', { name: space.name, count: tabCount, status: statusLabel })
 
+        const head = document.createElement('span')
+        head.className = 'ts-space-head'
+        const dot = document.createElement('span')
+        dot.className = 'ts-space-dot'
         const code = document.createElement('span')
         code.textContent = space.ownership === 'agentDelegatedToUser' ? `▲ ${space.icon}` : space.icon
+        if (space.ownership === 'agentDelegatedToUser') {
+            head.appendChild(code)
+        } else {
+            head.append(dot, code)
+        }
         const count = document.createElement('span')
         count.className = 'ts-space-count'
         count.textContent = String(tabCount)
-        btn.append(code, count)
+        btn.append(head, count)
 
         btn.addEventListener('click', () => this.bridge.switchToSpace(space.id))
         if (space.kind === 'user') {
@@ -1131,16 +1140,22 @@ function createAgentAuroraLayer (): HTMLDivElement {
     const topVeil = document.createElement('div')
     topVeil.className = 'ts-aurora-veil ts-aurora-veil-top'
 
-    const ribbons = document.createElement('div')
-    ribbons.className = 'ts-aurora-veil ts-aurora-ribbons'
+    const farBloom = document.createElement('div')
+    farBloom.className = 'ts-aurora-veil ts-aurora-bloom-far'
+    const farRing = document.createElement('div')
+    farRing.className = 'ts-aurora-ring'
+    farBloom.appendChild(farRing)
 
-    const edgeVeil = document.createElement('div')
-    edgeVeil.className = 'ts-aurora-veil ts-aurora-veil-edge'
+    const nearBloom = document.createElement('div')
+    nearBloom.className = 'ts-aurora-veil ts-aurora-bloom-near'
+    const nearRing = document.createElement('div')
+    nearRing.className = 'ts-aurora-ring'
+    nearBloom.appendChild(nearRing)
 
     const frame = document.createElement('div')
     frame.className = 'ts-aurora-frame'
 
-    root.append(topVeil, ribbons, edgeVeil, frame)
+    root.append(topVeil, farBloom, nearBloom, frame)
     return root
 }
 

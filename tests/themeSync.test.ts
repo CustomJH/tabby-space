@@ -214,7 +214,17 @@ test('deriveAuroraTokensForScheme preserves distinct theme hues and vivid chroma
 
 test('TABBY_SPACE_CSS keeps aurora frame centered under reduced motion, honors body.no-animations, and uses accessible rail contrast', () => {
     assert.match(TABBY_SPACE_CSS, /\.ts-aurora-frame::before\s*\{[^}]*transform:\s*translate3d\(-50%,\s*-50%,\s*0\);/)
+    assert.match(TABBY_SPACE_CSS, /\.ts-aurora-ring::before\s*\{[^}]*transform:\s*translate3d\(-50%,\s*-50%,\s*0\);/)
+    assert.match(TABBY_SPACE_CSS, /\.ts-aurora-bloom-near\s*\{[^}]*filter:\s*blur\(7px\);/)
+    assert.match(TABBY_SPACE_CSS, /\.ts-aurora-bloom-far\s*\{[^}]*filter:\s*blur\(20px\);/)
+    assert.doesNotMatch(TABBY_SPACE_CSS, /\.ts-agent-bar\.is-busy::after/)
     assert.match(TABBY_SPACE_CSS, /\.ts-space-btn\.is-agent-busy\s*\{[^}]*color:\s*var\(--ts-state-run\);/)
+    assert.match(TABBY_SPACE_CSS, /\.ts-accent-bar\s*\{[^}]*border-radius:\s*50%;/)
+    assert.match(TABBY_SPACE_CSS, /\.ts-space-dot\s*\{[^}]*border-radius:\s*50%;/)
+    assert.doesNotMatch(TABBY_SPACE_CSS, /border-left:\s*[23](?:\.5)?px/)
+    assert.doesNotMatch(TABBY_SPACE_CSS, /border-right:\s*[23](?:\.5)?px/)
+    assert.doesNotMatch(TABBY_SPACE_CSS, /\bdashed\b/)
+    assert.doesNotMatch(TABBY_SPACE_CSS, /transform:\s*scale\(1\.0/)
     assert.match(TABBY_SPACE_CSS, /body\.no-animations\s+\.ts-agent-aurora\s+\*/)
     assert.match(TABBY_SPACE_CSS, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
 })

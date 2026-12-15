@@ -42,7 +42,10 @@ function main () {
         license: pkg.license,
     }
     fs.writeFileSync(path.join(targetDir, 'package.json'), JSON.stringify(installPkg, null, 2) + '\n', 'utf8')
-    fs.cpSync(distDir, path.join(targetDir, 'dist'), { recursive: true })
+    fs.cpSync(distDir, path.join(targetDir, 'dist'), {
+        recursive: true,
+        filter: src => path.basename(src) !== '.audit',
+    })
 
     console.log(`Installed tabby-space into: ${targetDir}`)
     console.log('Restart Tabby completely (Cmd+Q then reopen) to activate.')

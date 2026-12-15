@@ -483,7 +483,7 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     const health = await healthRes.json() as { ok: boolean, name: string, version: string, transport: string, recommendedEndpoint: string, toolMode: string }
     assert.equal(health.ok, true)
     assert.equal(health.name, 'tabby-space')
-    assert.equal(health.version, '0.3.0')
+    assert.equal(health.version, '0.3.1')
     assert.equal(health.transport, 'streamable-http')
     assert.equal(health.recommendedEndpoint, `${baseUrl}/space`)
     assert.equal(health.toolMode, 'adapter')
@@ -531,7 +531,7 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     assert.ok(sessionId)
     const initJson = await initRes.json() as { result: { serverInfo: { name: string, version: string } } }
     assert.equal(initJson.result.serverInfo.name, 'tabby-space')
-    assert.equal(initJson.result.serverInfo.version, '0.3.0')
+    assert.equal(initJson.result.serverInfo.version, '0.3.1')
 
     const notifyRes = await rpcPost(`${baseUrl}/space`, {
         jsonrpc: '2.0',

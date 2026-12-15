@@ -209,7 +209,7 @@ export class McpHttpServer {
             this.writeJson(res, 200, {
                 ok: true,
                 name: 'tabby-space',
-                version: '0.3.0',
+                version: '0.3.1',
                 transport: 'streamable-http',
                 recommendedEndpoint: this.status.mcpUrl,
                 toolMode: this.protocol.getToolMode(),

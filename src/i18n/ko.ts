@@ -148,7 +148,7 @@ export const KO_MESSAGES: MessageCatalog = {
     'modal.modeCreate': '생성',
     'modal.nameLabel': '스페이스 이름',
     'modal.namePlaceholder': '예: Dev, Prod, Backend',
-    'modal.colorLabel': '식별색 (3px 라인)',
+    'modal.colorLabel': '식별색',
     'modal.colorGroupAria': '스페이스 식별색',
     'modal.colorItemAria': '색상 {color}',
 

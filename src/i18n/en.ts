@@ -146,7 +146,7 @@ export const EN_MESSAGES = {
     'modal.modeCreate': 'Create',
     'modal.nameLabel': 'Space name',
     'modal.namePlaceholder': 'e.g. Dev, Prod, Backend',
-    'modal.colorLabel': 'Accent color (3px bar)',
+    'modal.colorLabel': 'Space color',
     'modal.colorGroupAria': 'Space accent color',
     'modal.colorItemAria': 'Color {color}',
 

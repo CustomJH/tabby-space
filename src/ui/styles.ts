@@ -203,7 +203,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 /* ==========================================================================
-   Shared Precision Controls (radius 2px, 1px hairline borders, crisp focus)
+   Shared Precision Controls (tactile 5px geometry, hairline borders, crisp focus)
    ========================================================================== */
 .ts-btn {
   display: inline-flex;
@@ -212,7 +212,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   gap: 6px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 2px;
+  border-radius: 5px;
   border: 1px solid var(--ts-rule);
   background-color: var(--ts-bg-surface);
   color: var(--ts-ink-primary);
@@ -223,7 +223,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   cursor: pointer;
   white-space: nowrap;
   box-sizing: border-box;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
 .ts-btn:hover {
@@ -234,6 +234,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-btn-ghost {
   background-color: transparent;
   border-color: transparent;
+  box-shadow: none;
   color: var(--ts-ink-secondary);
 }
 
@@ -245,7 +246,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-btn-primary {
   background-color: var(--ts-btn-primary-bg);
-  border-color: var(--ts-state-run);
+  border-color: color-mix(in srgb, var(--ts-state-run) 56%, var(--ts-rule));
   color: var(--ts-btn-primary-ink);
 }
 
@@ -256,28 +257,30 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-btn-warn {
   background-color: var(--ts-btn-warn-bg);
-  border-color: var(--ts-state-wait);
+  border-color: color-mix(in srgb, var(--ts-state-wait) 75%, var(--ts-rule));
   color: var(--ts-state-wait);
 }
 
 .ts-btn-warn:hover {
   background-color: var(--ts-btn-warn-hover);
+  border-color: var(--ts-state-wait);
 }
 
 .ts-btn-danger {
   background-color: var(--ts-btn-danger-bg);
-  border-color: var(--ts-state-err);
+  border-color: color-mix(in srgb, var(--ts-state-err) 75%, var(--ts-rule));
   color: var(--ts-state-err);
 }
 
 .ts-btn-danger:hover {
   background-color: var(--ts-btn-danger-hover);
+  border-color: var(--ts-state-err);
 }
 
 .ts-ai-sync-btn {
   flex: 0 0 auto;
   background-color: var(--ts-btn-primary-bg);
-  border-color: color-mix(in srgb, var(--ts-state-run) 62%, var(--ts-rule));
+  border-color: color-mix(in srgb, var(--ts-state-run) 52%, var(--ts-rule));
   color: var(--ts-btn-primary-ink);
 }
 
@@ -295,7 +298,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-ov-register-btn {
   height: 26px;
-  padding: 0 8px;
+  padding: 0 9px;
   font-size: 11.5px;
 }
 
@@ -350,13 +353,13 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 /* Top Bar: Space Identity + Edit | MCP Status + Spaces Switcher */
 .ts-home-header {
   flex: 0 0 auto;
-  min-height: 46px;
+  min-height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
   flex-wrap: wrap;
-  padding: 6px 0;
+  padding: 8px 0;
   border-bottom: 1px solid var(--ts-rule);
 }
 
@@ -369,9 +372,10 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-accent-bar {
-  width: 3px;
-  height: 16px;
-  flex: 0 0 3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 8px;
   background-color: var(--ts-accent, var(--ts-state-run));
 }
 
@@ -379,6 +383,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   margin: 0;
   font-size: 18px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   line-height: 1.2;
   color: var(--ts-ink-primary);
   white-space: nowrap;
@@ -388,10 +393,15 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-home-space-kind {
   color: var(--ts-ink-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 600;
   font-family: var(--ts-font-mono);
   letter-spacing: 0.06em;
   text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: var(--ts-bg-surface);
+  border: 1px solid var(--ts-rule);
 }
 
 .ts-home-telemetry {
@@ -404,32 +414,43 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-mcp-status {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--ts-bg-elevated) 72%, transparent);
+  border: 1px solid var(--ts-rule);
   font-family: var(--ts-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1;
   color: var(--ts-ink-secondary);
   white-space: nowrap;
   flex: 0 0 auto;
+  box-sizing: border-box;
 }
 
 .ts-status-sq {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
   background-color: var(--ts-ink-muted);
 }
 
 .ts-mcp-status.is-live {
   color: var(--ts-state-ok);
+  border-color: color-mix(in srgb, var(--ts-state-ok) 34%, var(--ts-rule));
 }
 
 .ts-mcp-status.is-live .ts-status-sq {
   background-color: var(--ts-state-ok);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ts-state-ok) 75%, transparent);
 }
 
 .ts-mcp-status.is-err {
   color: var(--ts-state-err);
+  border-color: color-mix(in srgb, var(--ts-state-err) 38%, var(--ts-rule));
 }
 
 .ts-mcp-status.is-err .ts-status-sq {
@@ -444,15 +465,15 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--ts-rule);
+  padding: 8px 0;
+  border-bottom: 1px solid var(--ts-rule-subtle);
   font-size: 12px;
   color: var(--ts-ink-secondary);
 }
 
 .ts-home-agent-strip.is-delegated {
   color: var(--ts-state-wait);
-  border-bottom-color: var(--ts-state-wait);
+  border-bottom-color: color-mix(in srgb, var(--ts-state-wait) 55%, var(--ts-rule));
 }
 
 .ts-home-agent-links {
@@ -466,9 +487,9 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 2px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
   border: 1px solid var(--ts-rule);
   background-color: var(--ts-bg-surface);
   color: var(--ts-ink-primary);
@@ -476,7 +497,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .ts-home-agent-link:hover {
@@ -485,8 +506,10 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-home-agent-bar {
-  width: 3px;
-  height: 12px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
   background-color: var(--ts-accent, var(--ts-state-run));
 }
 
@@ -507,7 +530,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   flex-wrap: wrap;
   gap: 8px;
   padding: 10px 0;
-  border-bottom: 1px solid var(--ts-rule);
+  border-bottom: 1px solid var(--ts-rule-subtle);
 }
 
 .ts-home-search-box {
@@ -518,16 +541,18 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   align-items: center;
   gap: 8px;
   padding: 0 8px 0 10px;
-  border-radius: 2px;
-  border: 1px solid var(--ts-input-border);
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--ts-input-border) 72%, var(--ts-rule));
   background-color: var(--ts-bg-surface);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
   box-sizing: border-box;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .ts-home-search-box:focus-within {
   border-color: var(--ts-focus);
   background-color: var(--ts-bg-elevated);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ts-focus) 20%, transparent);
 }
 
 .ts-home-search-icon {
@@ -565,7 +590,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   height: 20px;
   padding: 0 6px;
   border: none;
-  border-radius: 2px;
+  border-radius: 4px;
   background: transparent;
   color: var(--ts-ink-secondary);
   font-size: 11px;
@@ -583,10 +608,13 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-home-filters {
   display: inline-flex;
   align-items: center;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--ts-rule);
-  border-radius: 2px;
-  background-color: var(--ts-bg-surface);
+  border-radius: 6px;
+  background-color: var(--ts-bg-deep);
   flex: 0 0 auto;
+  box-sizing: border-box;
 }
 
 .ts-home-filters:empty {
@@ -597,10 +625,10 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
-  padding: 0 10px;
+  height: 24px;
+  padding: 0 9px;
   border: none;
-  border-right: 1px solid var(--ts-rule);
+  border-radius: 4px;
   background: transparent;
   color: var(--ts-ink-secondary);
   font-family: var(--ts-font-sans);
@@ -610,22 +638,20 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   white-space: nowrap;
   flex: 0 0 auto;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.ts-home-filter:last-child {
-  border-right: none;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .ts-home-filter:hover {
   color: var(--ts-ink-primary);
-  background-color: var(--ts-bg-elevated);
+  background-color: color-mix(in srgb, var(--ts-bg-surface) 80%, transparent);
 }
 
 .ts-home-filter.is-active {
   background-color: var(--ts-bg-elevated);
   color: var(--ts-ink-primary);
-  box-shadow: inset 0 -2px 0 var(--ts-state-run);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.22),
+    inset 0 0 0 1px color-mix(in srgb, var(--ts-state-run) 48%, var(--ts-rule));
 }
 
 .ts-home-toolbar-actions {
@@ -641,26 +667,31 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-menu-pop {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
   width: max-content;
-  min-width: 210px;
+  min-width: 216px;
   max-width: min(380px, calc(100vw - 24px));
   z-index: 90;
   display: flex;
   flex-direction: column;
-  background-color: var(--ts-bg-surface);
-  border: 1px solid var(--ts-rule);
-  border-radius: 2px;
-  padding: 4px 0;
+  gap: 1px;
+  background-color: var(--ts-bg-elevated);
+  border: 1px solid color-mix(in srgb, var(--ts-input-border) 52%, var(--ts-rule));
+  border-radius: 8px;
+  padding: 5px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.44), 0 3px 10px rgba(0, 0, 0, 0.24);
+  box-sizing: border-box;
 }
 
 .ts-home-menu-item,
 .ts-ov-menu-item {
   width: 100%;
+  height: 30px;
   min-height: 30px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: none;
+  border-radius: 5px;
   background: transparent;
   color: var(--ts-ink-primary);
   font-family: var(--ts-font-sans);
@@ -673,12 +704,13 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   gap: 18px;
   white-space: nowrap;
   cursor: pointer;
+  box-sizing: border-box;
   transition: background-color 120ms ease;
 }
 
 .ts-home-menu-item:hover,
 .ts-ov-menu-item:hover {
-  background-color: var(--ts-bg-elevated);
+  background-color: color-mix(in srgb, var(--ts-state-run) 12%, var(--ts-bg-surface));
 }
 
 .ts-menu-val {
@@ -696,7 +728,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 0;
+  padding: 7px 0;
   border-bottom: 1px solid var(--ts-rule);
 }
 
@@ -705,7 +737,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -720,9 +752,9 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   gap: 6px;
   height: 24px;
   max-width: 210px;
-  padding: 0 8px;
+  padding: 0 9px;
   border: 1px solid var(--ts-rule);
-  border-radius: 2px;
+  border-radius: 999px;
   background-color: var(--ts-bg-surface);
   color: var(--ts-ink-secondary);
   font-family: var(--ts-font-sans);
@@ -742,10 +774,9 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-home-group-chip.is-active {
-  background-color: var(--ts-bg-elevated);
+  background-color: var(--ts-btn-primary-bg);
   color: var(--ts-ink-primary);
-  border-color: var(--ts-input-border);
-  box-shadow: inset 0 -2px 0 var(--ts-state-run);
+  border-color: color-mix(in srgb, var(--ts-state-run) 58%, var(--ts-rule));
 }
 
 .ts-home-group-chip-label {
@@ -765,11 +796,11 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-home-group-chip.is-active .ts-home-group-chip-count {
-  color: var(--ts-ink-secondary);
+  color: var(--ts-state-run);
 }
 
 .ts-home-view-toggle .ts-home-filter {
-  height: 24px;
+  height: 22px;
   padding: 0 8px;
 }
 
@@ -783,7 +814,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   padding: 0 12px;
   border: none;
   border-bottom: 1px solid var(--ts-rule);
-  background-color: var(--ts-bg-surface);
+  background-color: color-mix(in srgb, var(--ts-bg-surface) 88%, var(--ts-bg-canvas));
   color: var(--ts-ink-secondary);
   font-family: var(--ts-font-sans);
   font-size: 12px;
@@ -831,7 +862,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   flex: 0 0 auto;
 }
 
-/* Dense 32px Single-Row Profile Table */
+/* Dense 34px Single-Row Profile Table */
 .ts-home-table-wrap {
   flex: 1 1 auto;
   min-height: 0;
@@ -842,10 +873,10 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-home-table-head {
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: minmax(180px, 1.35fr) 68px minmax(200px, 1.5fr) minmax(100px, 0.85fr);
+  grid-template-columns: minmax(180px, 1.35fr) 72px minmax(200px, 1.5fr) minmax(100px, 0.85fr);
   align-items: center;
   gap: 12px;
-  height: 28px;
+  height: 30px;
   padding: 0 12px;
   border-bottom: 1px solid var(--ts-rule);
   background-color: var(--ts-bg-canvas);
@@ -864,14 +895,13 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-home-row {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(180px, 1.35fr) 68px minmax(200px, 1.5fr) minmax(100px, 0.85fr);
+  grid-template-columns: minmax(180px, 1.35fr) 72px minmax(200px, 1.5fr) minmax(100px, 0.85fr);
   align-items: center;
   gap: 12px;
-  min-height: 32px;
+  min-height: 34px;
   padding: 0 12px;
   border: none;
   border-bottom: 1px solid var(--ts-rule-subtle);
-  border-left: 2px solid transparent;
   border-radius: 0;
   background-color: transparent;
   color: var(--ts-ink-primary);
@@ -879,7 +909,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   font-family: var(--ts-font-sans);
   cursor: pointer;
   box-sizing: border-box;
-  transition: background-color 100ms ease, border-color 100ms ease;
+  transition: background-color 110ms ease;
 }
 
 .ts-home-row:hover {
@@ -888,7 +918,6 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-home-row.is-focused {
   background-color: var(--ts-bg-elevated);
-  border-left-color: var(--ts-focus);
 }
 
 .ts-row-name {
@@ -901,15 +930,26 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-row-type {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: var(--ts-bg-surface);
+  border: 1px solid var(--ts-rule-subtle);
   font-family: var(--ts-font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  line-height: 1.15;
+  letter-spacing: 0.05em;
   color: var(--ts-ink-secondary);
 }
 
 .ts-row-type.is-ssh {
   color: var(--ts-state-run);
+  background-color: color-mix(in srgb, var(--ts-state-run) 10%, var(--ts-bg-surface));
+  border-color: color-mix(in srgb, var(--ts-state-run) 30%, var(--ts-rule));
 }
 
 .ts-row-target {
@@ -967,14 +1007,19 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-ov-header {
-  flex: 0 0 44px;
-  height: 44px;
+  flex: 0 0 46px;
+  height: 46px;
   padding: 0 16px;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   border-bottom: 1px solid var(--ts-rule);
   background-color: var(--ts-bg-surface);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ts-bg-elevated) 70%, var(--ts-bg-surface)) 0%,
+    var(--ts-bg-surface) 100%
+  );
   -webkit-app-region: drag;
 }
 
@@ -1008,92 +1053,102 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-ov-body {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 20px 24px 36px;
+  padding: 22px 24px 36px;
 }
 
 .ts-ov-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
-  gap: 12px;
+  gap: 14px;
   max-width: 1280px;
   margin: 0 auto;
 }
 
-/* Individual Space Tile (0px radius, 1px hairline, aurora cue on operating agent tiles) */
+/* Individual Space Tile (8px precision card, perimeter-coupled aurora ring & inward edge glow) */
 .ts-ov-tile {
   position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border-radius: 0;
+  border-radius: 8px;
   border: 1px solid var(--ts-rule);
   background-color: var(--ts-bg-surface);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.03);
   box-sizing: border-box;
-  overflow: clip;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  overflow: hidden;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
 }
 
 .ts-ov-tile:hover {
   border-color: var(--ts-input-border);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 .ts-ov-tile.is-active {
   border-color: var(--ts-focus);
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.28),
+    0 0 0 1px color-mix(in srgb, var(--ts-focus) 38%, transparent);
 }
 
 .ts-ov-tile.is-agent-standby {
-  border-color: color-mix(in srgb, var(--ts-aurora-1) 46%, var(--ts-rule));
-}
-
-.ts-ov-tile.is-agent-standby::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: linear-gradient(90deg, var(--ts-aurora-1), var(--ts-aurora-2), var(--ts-aurora-3), var(--ts-aurora-4, var(--ts-aurora-1)));
-  opacity: 0.78;
-  pointer-events: none;
-  z-index: 3;
+  border-color: transparent;
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.26),
+    0 0 16px -6px color-mix(in oklab, var(--ts-aurora-1) 28%, transparent);
 }
 
 .ts-ov-tile.is-busy {
-  border-color: var(--ts-aurora-1);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ts-aurora-2) 45%, transparent);
+  border-color: transparent;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.32),
+    0 0 22px -5px color-mix(in oklab, var(--ts-aurora-1) 36%, transparent);
 }
 
+.ts-ov-tile.is-agent-standby::before,
 .ts-ov-tile.is-busy::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2.5px;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.25px;
   background: linear-gradient(
-    90deg,
+    130deg,
     var(--ts-aurora-1) 0%,
-    var(--ts-aurora-2) 26%,
-    var(--ts-aurora-3) 54%,
-    var(--ts-aurora-4, var(--ts-aurora-1)) 78%,
+    color-mix(in oklab, var(--ts-aurora-1) 50%, var(--ts-aurora-2)) 22%,
+    var(--ts-aurora-2) 45%,
+    var(--ts-aurora-3) 72%,
+    var(--ts-aurora-4, var(--ts-aurora-1)) 90%,
     var(--ts-aurora-1) 100%
   );
-  background-size: 200% 100%;
+  background-size: 220% 220%;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  opacity: calc(0.72 * var(--ts-aurora-veil-scale, 1));
   pointer-events: none;
-  z-index: 3;
-  animation: ts-aurora-beam 3.2s linear infinite;
+  z-index: 4;
+}
+
+.ts-ov-tile.is-busy::before {
+  padding: 1.6px;
+  opacity: var(--ts-aurora-veil-scale, 1);
+  animation: ts-aurora-card-shift 4.6s ease-in-out infinite alternate;
 }
 
 .ts-ov-tile.is-delegated {
-  border-color: var(--ts-state-wait);
-  box-shadow: inset 0 0 0 1px var(--ts-state-wait);
+  border-color: color-mix(in srgb, var(--ts-state-wait) 82%, var(--ts-rule));
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.30),
+    0 0 18px -6px color-mix(in srgb, var(--ts-state-wait) 34%, transparent);
 }
 
 .ts-ov-tile-head {
   display: flex;
   align-items: stretch;
   justify-content: space-between;
-  min-height: 30px;
+  min-height: 32px;
   border-bottom: 1px solid var(--ts-rule-subtle);
   background-color: var(--ts-bg-surface);
 }
@@ -1118,7 +1173,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
+  padding: 0 11px;
   border: none;
   background: transparent;
   color: var(--ts-ink-primary);
@@ -1141,8 +1196,10 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   font-weight: 600;
   line-height: 1.2;
   color: var(--ts-focus);
-  border: 1px solid var(--ts-focus);
-  padding: 1px 4px;
+  background-color: color-mix(in srgb, var(--ts-focus) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ts-focus) 55%, var(--ts-rule));
+  border-radius: 4px;
+  padding: 1px 5px;
   white-space: nowrap;
   flex: 0 0 auto;
 }
@@ -1156,7 +1213,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-ov-act-btn {
   min-width: 28px;
-  padding: 0 7px;
+  padding: 0 8px;
   border: none;
   border-right: 1px solid var(--ts-rule-subtle);
   background: transparent;
@@ -1187,13 +1244,13 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   color: var(--ts-state-err);
 }
 
-/* 16:10 Real Terminal Preview Body (latest lines anchored clearly, aurora crown on active agent tiles) */
+/* 16:10 Real Terminal Preview Body (4-edge inward glow coupled to the tile's perimeter aurora) */
 .ts-ov-screen {
   position: relative;
   aspect-ratio: 16 / 10;
   width: 100%;
   box-sizing: border-box;
-  padding: 8px 10px;
+  padding: 8px 11px;
   background-color: var(--ts-term-bg);
   overflow: hidden;
   display: flex;
@@ -1205,42 +1262,41 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-ov-tile.is-busy .ts-ov-screen::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: -14%;
-  right: -14%;
-  height: 58px;
+  inset: 0;
   pointer-events: none;
+  box-shadow:
+    inset 0 12px 24px -10px color-mix(in oklab, var(--ts-aurora-1) 34%, transparent),
+    inset 14px 0 24px -12px color-mix(in oklab, var(--ts-aurora-1) 24%, transparent),
+    inset -14px 0 24px -12px color-mix(in oklab, var(--ts-aurora-3) 26%, transparent),
+    inset 0 -12px 22px -10px color-mix(in oklab, var(--ts-aurora-2) 24%, transparent);
   background:
-    radial-gradient(38% 100% at 16% 0%, color-mix(in srgb, var(--ts-aurora-1) 46%, transparent) 0%, transparent 76%),
-    radial-gradient(40% 100% at 44% 0%, color-mix(in srgb, var(--ts-aurora-2) 38%, transparent) 0%, transparent 78%),
-    radial-gradient(38% 100% at 72% 0%, color-mix(in srgb, var(--ts-aurora-3) 42%, transparent) 0%, transparent 76%),
-    radial-gradient(34% 100% at 92% 0%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 38%, transparent) 0%, transparent 76%);
+    radial-gradient(85% 52% at 22% 0%, color-mix(in oklab, var(--ts-aurora-1) 18%, transparent) 0%, transparent 74%),
+    radial-gradient(85% 52% at 78% 0%, color-mix(in oklab, var(--ts-aurora-3) 16%, transparent) 0%, transparent 74%);
   opacity: calc(0.62 * var(--ts-aurora-veil-scale, 1));
-  will-change: transform, opacity;
-  animation: ts-aurora-drift-top 12s ease-in-out infinite alternate;
 }
 
 .ts-ov-tile.is-busy .ts-ov-screen::before {
-  opacity: var(--ts-aurora-veil-scale, 1);
-  animation-duration: 6.8s;
+  opacity: calc(0.94 * var(--ts-aurora-veil-scale, 1));
 }
 
 .ts-ov-tile.is-delegated .ts-ov-screen::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: -10%;
-  right: -10%;
-  height: 48px;
+  inset: 0;
   pointer-events: none;
+  box-shadow:
+    inset 0 12px 24px -10px color-mix(in oklab, var(--ts-aurora-wait-1) 32%, transparent),
+    inset 14px 0 22px -12px color-mix(in oklab, var(--ts-aurora-wait-1) 20%, transparent),
+    inset -14px 0 22px -12px color-mix(in oklab, var(--ts-aurora-wait-2) 22%, transparent),
+    inset 0 -12px 22px -10px color-mix(in oklab, var(--ts-aurora-wait-1) 20%, transparent);
   background:
-    radial-gradient(58% 100% at 30% 0%, color-mix(in srgb, var(--ts-aurora-wait-1) 40%, transparent) 0%, transparent 74%),
-    radial-gradient(52% 100% at 74% 0%, color-mix(in srgb, var(--ts-aurora-wait-2) 32%, transparent) 0%, transparent 74%);
-  opacity: var(--ts-aurora-veil-scale, 1);
-  animation: ts-aurora-drift-top 9.5s ease-in-out infinite alternate;
+    radial-gradient(90% 50% at 50% 0%, color-mix(in oklab, var(--ts-aurora-wait-1) 16%, transparent) 0%, transparent 74%);
+  opacity: calc(0.88 * var(--ts-aurora-veil-scale, 1));
 }
 
 .ts-ov-code {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   font-family: var(--ts-font-mono);
@@ -1261,6 +1317,8 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-ov-line.is-ok { color: var(--ts-state-ok); }
 
 .ts-ov-empty {
+  position: relative;
+  z-index: 1;
   margin: auto 0;
   text-align: center;
   font-family: var(--ts-font-sans);
@@ -1269,8 +1327,8 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-ov-tile-foot {
-  min-height: 26px;
-  padding: 0 10px;
+  min-height: 28px;
+  padding: 0 11px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1302,32 +1360,40 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 /* Final "+" Add Space Tile */
 .ts-ov-add-tile {
-  min-height: 180px;
-  border-radius: 0;
-  border: 1px dashed var(--ts-rule);
-  background-color: transparent;
-  color: var(--ts-ink-secondary);
+  min-height: 184px;
+  border-radius: 8px;
+  border: 1px solid var(--ts-rule-subtle);
+  background-color: color-mix(in srgb, var(--ts-bg-surface) 82%, var(--ts-bg-canvas));
+  color: var(--ts-ink-muted);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   cursor: pointer;
   font-family: var(--ts-font-sans);
   font-size: 12px;
   font-weight: 500;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.ts-ov-add-tile .ts-svg {
+  color: var(--ts-ink-muted);
+  transition: color 140ms ease;
 }
 
 .ts-ov-add-tile:hover {
-  border-style: solid;
-  border-color: var(--ts-input-border);
-  background-color: var(--ts-bg-surface);
+  border-color: var(--ts-rule);
+  background-color: var(--ts-bg-elevated);
+  color: var(--ts-ink-primary);
+}
+
+.ts-ov-add-tile:hover .ts-svg {
   color: var(--ts-ink-primary);
 }
 
 /* ==========================================================================
-   Screen 3: Agent 32px Docked Status Strip, Perimeter Aurora & Approval Panel
+   Screen 3: Agent 32px Docked Status Strip, Phase-Coupled Border Aurora & Approvals
    ========================================================================== */
 .ts-agent-bar {
   position: absolute;
@@ -1351,78 +1417,65 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   font-size: 12px;
 }
 
+/* When .ts-agent-aurora sits directly at y=32px, drop the bar's own bottom border so the aurora's top specular edge is the single horizon. */
 .ts-agent-bar.is-standby {
   border-bottom-color: transparent;
   background-image: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--ts-aurora-1) 5%, transparent) 0%,
-    color-mix(in srgb, var(--ts-aurora-2) 4%, transparent) 35%,
-    color-mix(in srgb, var(--ts-aurora-3) 5%, transparent) 68%,
-    color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 4%, transparent) 100%
+    color-mix(in oklab, var(--ts-aurora-1) 5%, transparent) 0%,
+    color-mix(in oklab, var(--ts-aurora-2) 3.5%, transparent) 36%,
+    color-mix(in oklab, var(--ts-aurora-3) 4.5%, transparent) 70%,
+    color-mix(in oklab, var(--ts-aurora-4, var(--ts-aurora-1)) 3.5%, transparent) 100%
   );
-}
-
-.ts-agent-bar.is-standby::after,
-.ts-agent-bar.is-busy::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1.5px;
-  pointer-events: none;
-  background: linear-gradient(
-    90deg,
-    var(--ts-aurora-1) 0%,
-    var(--ts-aurora-2) 26%,
-    var(--ts-aurora-3) 52%,
-    var(--ts-aurora-4, var(--ts-aurora-1)) 78%,
-    var(--ts-aurora-1) 100%
-  );
-  background-size: 200% 100%;
-  opacity: 0.8;
-  animation: ts-aurora-beam 8.5s linear infinite;
 }
 
 .ts-agent-bar.is-busy {
   border-bottom-color: transparent;
   background-image: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--ts-aurora-1) 7%, transparent) 0%,
-    color-mix(in srgb, var(--ts-aurora-2) 5%, transparent) 34%,
-    color-mix(in srgb, var(--ts-aurora-3) 6%, transparent) 68%,
-    color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 5%, transparent) 100%
+    color-mix(in oklab, var(--ts-aurora-1) 6.5%, transparent) 0%,
+    color-mix(in oklab, var(--ts-aurora-2) 4.5%, transparent) 34%,
+    color-mix(in oklab, var(--ts-aurora-3) 5.5%, transparent) 68%,
+    color-mix(in oklab, var(--ts-aurora-4, var(--ts-aurora-1)) 4.5%, transparent) 100%
   );
-}
-
-.ts-agent-bar.is-busy::after {
-  height: 2.5px;
-  opacity: 1;
-  animation-duration: 2.8s;
 }
 
 .ts-agent-bar.is-standby .ts-accent-bar,
 .ts-agent-bar.is-busy .ts-accent-bar {
-  background: linear-gradient(180deg, var(--ts-aurora-1), var(--ts-aurora-2), var(--ts-aurora-3), var(--ts-aurora-4, var(--ts-aurora-1)));
+  background: linear-gradient(135deg, var(--ts-aurora-1), var(--ts-aurora-3));
 }
 
 .ts-agent-bar.is-delegated {
-  border-bottom: 3px double var(--ts-state-wait);
+  border-bottom-color: transparent;
   background-color: var(--ts-delegated-bg);
   background-image: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--ts-aurora-wait-1) 18%, transparent) 0%,
-    color-mix(in srgb, var(--ts-aurora-wait-2) 12%, transparent) 55%,
+    color-mix(in oklab, var(--ts-aurora-wait-1) 14%, transparent) 0%,
+    color-mix(in oklab, var(--ts-aurora-wait-2) 9%, transparent) 55%,
     transparent 100%
   );
 }
 
 .ts-agent-bar.is-user {
-  border-bottom: 2px solid var(--ts-ink-primary);
+  border-bottom: 1px solid var(--ts-input-border);
 }
 
-/* Viewport Perimeter Aurora (GPU-composited, pointer-events:none, center stays clear for terminal text) */
+/* Viewport Perimeter Aurora: Phase-Coupled 3-Tier Gaussian Optical Stack
+   (1.5px specular core + 7px post-mask near bloom + 20px post-mask wide halo + soft top mist) */
 .ts-agent-aurora {
+  --ts-aurora-speed: 16s;
+  --ts-aurora-conic: conic-gradient(
+    from 0deg,
+    var(--ts-aurora-1) 0deg,
+    color-mix(in oklab, var(--ts-aurora-1) 50%, var(--ts-aurora-2)) 45deg,
+    var(--ts-aurora-2) 90deg,
+    color-mix(in oklab, var(--ts-aurora-2) 50%, var(--ts-aurora-3)) 135deg,
+    var(--ts-aurora-3) 180deg,
+    color-mix(in oklab, var(--ts-aurora-3) 50%, var(--ts-aurora-4, var(--ts-aurora-1))) 225deg,
+    var(--ts-aurora-4, var(--ts-aurora-1)) 270deg,
+    color-mix(in oklab, var(--ts-aurora-4, var(--ts-aurora-1)) 50%, var(--ts-aurora-1)) 315deg,
+    var(--ts-aurora-1) 360deg
+  );
   position: absolute;
   top: 32px;
   right: 0;
@@ -1434,28 +1487,52 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   contain: strict;
 }
 
+.ts-agent-aurora.is-busy {
+  --ts-aurora-speed: 6.4s;
+}
+
+.ts-agent-aurora.is-delegated {
+  --ts-aurora-speed: 9s;
+  --ts-aurora-conic: conic-gradient(
+    from 0deg,
+    var(--ts-aurora-wait-1) 0deg,
+    color-mix(in oklab, var(--ts-aurora-wait-1) 50%, var(--ts-aurora-wait-2)) 60deg,
+    var(--ts-aurora-wait-2) 120deg,
+    color-mix(in oklab, var(--ts-aurora-wait-1) 50%, var(--ts-aurora-wait-2)) 180deg,
+    var(--ts-aurora-wait-1) 240deg,
+    var(--ts-aurora-wait-2) 305deg,
+    var(--ts-aurora-wait-1) 360deg
+  );
+}
+
+.ts-aurora-veil {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* Tier 1: Crisp 1.25px-1.75px specular edge core */
 .ts-aurora-frame {
   position: absolute;
   inset: 0;
-  padding: 2px;
+  padding: 1.25px;
   box-sizing: border-box;
   overflow: hidden;
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   mask-composite: exclude;
-  opacity: 0.84;
+  opacity: calc(0.68 * var(--ts-aurora-veil-scale, 1));
   transition: opacity 240ms ease, padding 240ms ease;
 }
 
 .ts-agent-aurora.is-busy .ts-aurora-frame {
-  padding: 3px;
-  opacity: 1;
+  padding: 1.75px;
+  opacity: calc(0.92 * var(--ts-aurora-veil-scale, 1));
 }
 
 .ts-agent-aurora.is-delegated .ts-aurora-frame {
-  padding: 2.5px;
-  opacity: 0.94;
+  padding: 1.5px;
+  opacity: calc(0.88 * var(--ts-aurora-veil-scale, 1));
 }
 
 .ts-aurora-frame::before {
@@ -1466,159 +1543,106 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   width: 150vmax;
   height: 150vmax;
   transform: translate3d(-50%, -50%, 0);
-  background: conic-gradient(
-    from 0deg,
-    var(--ts-aurora-1) 0deg,
-    var(--ts-aurora-2) 92deg,
-    var(--ts-aurora-3) 184deg,
-    var(--ts-aurora-4, var(--ts-aurora-1)) 274deg,
-    var(--ts-aurora-1) 360deg
-  );
+  background: var(--ts-aurora-conic);
   will-change: transform;
-  animation: ts-aurora-spin 14s linear infinite;
+  animation: ts-aurora-spin var(--ts-aurora-speed) linear infinite;
 }
 
-.ts-agent-aurora.is-busy .ts-aurora-frame::before {
-  animation-duration: 6s;
-}
-
-.ts-agent-aurora.is-delegated .ts-aurora-frame::before {
-  background: conic-gradient(
-    from 0deg,
-    var(--ts-aurora-wait-1) 0deg,
-    var(--ts-aurora-wait-2) 120deg,
-    var(--ts-aurora-wait-1) 240deg,
-    var(--ts-aurora-wait-2) 310deg,
-    var(--ts-aurora-wait-1) 360deg
-  );
-  animation-duration: 8.5s;
-}
-
-.ts-aurora-veil {
+/* Shared inner XOR-masked perimeter ring blurred by its outer bloom wrapper */
+.ts-aurora-ring {
   position: absolute;
-  pointer-events: none;
-  will-change: transform, opacity;
+  inset: 0;
+  padding: 5px;
+  box-sizing: border-box;
+  overflow: hidden;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
 }
 
+.ts-aurora-ring::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 150vmax;
+  height: 150vmax;
+  transform: translate3d(-50%, -50%, 0);
+  background: var(--ts-aurora-conic);
+  will-change: transform;
+  animation: ts-aurora-spin var(--ts-aurora-speed) linear infinite;
+}
+
+/* Tier 2: Post-mask near-field optical bloom (0px -> 14px smooth Gaussian falloff) */
+.ts-aurora-bloom-near {
+  inset: -2px;
+  filter: blur(7px);
+  opacity: calc(0.36 * var(--ts-aurora-veil-scale, 1));
+  transition: opacity 240ms ease;
+}
+
+.ts-agent-aurora.is-busy .ts-aurora-bloom-near {
+  opacity: calc(0.64 * var(--ts-aurora-veil-scale, 1));
+}
+
+.ts-agent-aurora.is-delegated .ts-aurora-bloom-near {
+  opacity: calc(0.52 * var(--ts-aurora-veil-scale, 1));
+}
+
+/* Tier 3: Post-mask far-field atmospheric halo (0px -> 36px smooth Gaussian falloff) */
+.ts-aurora-bloom-far {
+  inset: -6px;
+  filter: blur(20px);
+  opacity: calc(0.24 * var(--ts-aurora-veil-scale, 1));
+  transition: opacity 240ms ease;
+}
+
+.ts-aurora-bloom-far .ts-aurora-ring {
+  padding: 13px;
+}
+
+.ts-agent-aurora.is-busy .ts-aurora-bloom-far {
+  opacity: calc(0.46 * var(--ts-aurora-veil-scale, 1));
+}
+
+.ts-agent-aurora.is-delegated .ts-aurora-bloom-far {
+  opacity: calc(0.36 * var(--ts-aurora-veil-scale, 1));
+}
+
+/* Tier 4: Gentle unskewed top horizon mist (keeps row-1 terminal text crystal clear) */
 .ts-aurora-veil-top {
   top: 0;
-  left: -14%;
-  right: -14%;
-  height: 118px;
+  left: 0;
+  right: 0;
+  height: 64px;
   background:
     linear-gradient(
       180deg,
-      color-mix(in srgb, var(--ts-aurora-1) 30%, transparent) 0%,
-      color-mix(in srgb, var(--ts-aurora-2) 10%, transparent) 24px,
-      transparent 76px
+      color-mix(in oklab, var(--ts-aurora-1) 14%, transparent) 0%,
+      color-mix(in oklab, var(--ts-aurora-2) 6%, transparent) 36%,
+      color-mix(in oklab, var(--ts-aurora-3) 2%, transparent) 70%,
+      transparent 100%
     ),
-    radial-gradient(30% 88% at 14% 0%, color-mix(in srgb, var(--ts-aurora-1) 46%, transparent) 0%, color-mix(in srgb, var(--ts-aurora-1) 14%, transparent) 42%, transparent 76%),
-    radial-gradient(34% 94% at 40% 0%, color-mix(in srgb, var(--ts-aurora-2) 40%, transparent) 0%, color-mix(in srgb, var(--ts-aurora-2) 12%, transparent) 44%, transparent 78%),
-    radial-gradient(34% 92% at 66% 0%, color-mix(in srgb, var(--ts-aurora-3) 44%, transparent) 0%, color-mix(in srgb, var(--ts-aurora-3) 13%, transparent) 42%, transparent 76%),
-    radial-gradient(30% 88% at 90% 0%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 40%, transparent) 0%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 12%, transparent) 42%, transparent 76%);
-  opacity: calc(0.64 * var(--ts-aurora-veil-scale, 1));
-  animation: ts-aurora-drift-top 13s ease-in-out infinite alternate;
+    radial-gradient(60% 90% at 24% 0%, color-mix(in oklab, var(--ts-aurora-1) 18%, transparent) 0%, transparent 76%),
+    radial-gradient(60% 90% at 76% 0%, color-mix(in oklab, var(--ts-aurora-3) 16%, transparent) 0%, transparent 76%);
+  opacity: calc(0.42 * var(--ts-aurora-veil-scale, 1));
+  transition: opacity 240ms ease;
 }
 
 .ts-agent-aurora.is-busy .ts-aurora-veil-top {
-  opacity: calc(0.96 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 6.2s;
+  opacity: calc(0.68 * var(--ts-aurora-veil-scale, 1));
 }
 
 .ts-agent-aurora.is-delegated .ts-aurora-veil-top {
   background:
-    linear-gradient(180deg, color-mix(in srgb, var(--ts-aurora-wait-1) 26%, transparent) 0%, transparent 62px),
-    radial-gradient(44% 90% at 26% 0%, color-mix(in srgb, var(--ts-aurora-wait-1) 42%, transparent) 0%, transparent 74%),
-    radial-gradient(44% 90% at 74% 0%, color-mix(in srgb, var(--ts-aurora-wait-2) 36%, transparent) 0%, transparent 74%);
-  opacity: calc(0.9 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 8.5s;
-}
-
-.ts-aurora-ribbons {
-  top: 0;
-  left: -12%;
-  right: -12%;
-  height: 112px;
-  background:
     linear-gradient(
-      106deg,
-      transparent 4%,
-      color-mix(in srgb, var(--ts-aurora-1) 40%, transparent) 13%,
-      transparent 23%,
-      color-mix(in srgb, var(--ts-aurora-2) 36%, transparent) 35%,
-      transparent 46%,
-      color-mix(in srgb, var(--ts-aurora-3) 40%, transparent) 58%,
-      transparent 69%,
-      color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 38%, transparent) 82%,
-      transparent 93%
-    ),
-    linear-gradient(
-      75deg,
-      transparent 10%,
-      color-mix(in srgb, var(--ts-aurora-3) 26%, transparent) 22%,
-      transparent 36%,
-      color-mix(in srgb, var(--ts-aurora-1) 28%, transparent) 52%,
-      transparent 67%,
-      color-mix(in srgb, var(--ts-aurora-2) 26%, transparent) 83%,
-      transparent 95%
+      180deg,
+      color-mix(in oklab, var(--ts-aurora-wait-1) 16%, transparent) 0%,
+      color-mix(in oklab, var(--ts-aurora-wait-2) 5%, transparent) 42%,
+      transparent 100%
     );
-  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.58) 28%, rgba(0, 0, 0, 0.14) 62%, transparent 100%);
-  mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.58) 28%, rgba(0, 0, 0, 0.14) 62%, transparent 100%);
-  opacity: calc(0.56 * var(--ts-aurora-veil-scale, 1));
-  animation: ts-aurora-drift-ribbons 11s ease-in-out infinite alternate;
-}
-
-.ts-agent-aurora.is-busy .ts-aurora-ribbons {
-  opacity: calc(0.94 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 5.4s;
-}
-
-.ts-agent-aurora.is-delegated .ts-aurora-ribbons {
-  background: linear-gradient(
-    104deg,
-    transparent 6%,
-    color-mix(in srgb, var(--ts-aurora-wait-1) 36%, transparent) 20%,
-    transparent 36%,
-    color-mix(in srgb, var(--ts-aurora-wait-2) 32%, transparent) 52%,
-    transparent 68%,
-    color-mix(in srgb, var(--ts-aurora-wait-1) 34%, transparent) 84%,
-    transparent 96%
-  );
-  opacity: calc(0.84 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 7.8s;
-}
-
-.ts-aurora-veil-edge {
-  inset: 0;
-  box-shadow:
-    inset 0 0 18px color-mix(in srgb, var(--ts-aurora-1) 30%, transparent),
-    inset 0 0 6px color-mix(in srgb, var(--ts-aurora-3) 28%, transparent);
-  background:
-    radial-gradient(9% 46% at 0% 28%, color-mix(in srgb, var(--ts-aurora-1) 36%, transparent) 0%, transparent 78%),
-    radial-gradient(8% 42% at 0% 82%, color-mix(in srgb, var(--ts-aurora-2) 28%, transparent) 0%, transparent 78%),
-    radial-gradient(9% 46% at 100% 34%, color-mix(in srgb, var(--ts-aurora-3) 36%, transparent) 0%, transparent 78%),
-    radial-gradient(8% 42% at 100% 84%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 30%, transparent) 0%, transparent 78%),
-    radial-gradient(42% 11% at 26% 100%, color-mix(in srgb, var(--ts-aurora-2) 30%, transparent) 0%, transparent 80%),
-    radial-gradient(42% 11% at 74% 100%, color-mix(in srgb, var(--ts-aurora-4, var(--ts-aurora-1)) 30%, transparent) 0%, transparent 80%);
   opacity: calc(0.58 * var(--ts-aurora-veil-scale, 1));
-  animation: ts-aurora-breathe 12s ease-in-out infinite alternate;
-}
-
-.ts-agent-aurora.is-busy .ts-aurora-veil-edge {
-  opacity: calc(0.95 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 7s;
-}
-
-.ts-agent-aurora.is-delegated .ts-aurora-veil-edge {
-  box-shadow:
-    inset 0 0 16px color-mix(in srgb, var(--ts-aurora-wait-1) 28%, transparent),
-    inset 0 0 6px color-mix(in srgb, var(--ts-aurora-wait-2) 24%, transparent);
-  background:
-    radial-gradient(9% 44% at 0% 48%, color-mix(in srgb, var(--ts-aurora-wait-1) 30%, transparent) 0%, transparent 78%),
-    radial-gradient(9% 44% at 100% 48%, color-mix(in srgb, var(--ts-aurora-wait-2) 28%, transparent) 0%, transparent 78%),
-    radial-gradient(48% 11% at 50% 100%, color-mix(in srgb, var(--ts-aurora-wait-1) 28%, transparent) 0%, transparent 80%);
-  opacity: calc(0.84 * var(--ts-aurora-veil-scale, 1));
-  animation-duration: 9.5s;
 }
 
 @keyframes ts-aurora-spin {
@@ -1626,26 +1650,9 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   to { transform: translate3d(-50%, -50%, 0) rotate(360deg); }
 }
 
-@keyframes ts-aurora-beam {
-  from { background-position: 0% 0; }
-  to { background-position: 200% 0; }
-}
-
-@keyframes ts-aurora-drift-top {
-  0% { transform: translate3d(-5%, 0, 0) scaleX(0.98); }
-  50% { transform: translate3d(3%, 3px, 0) scaleX(1.05); }
-  100% { transform: translate3d(6%, -1px, 0) scaleX(1.01); }
-}
-
-@keyframes ts-aurora-drift-ribbons {
-  0% { transform: translate3d(5%, 0, 0) skewX(-5deg) scaleX(1.03); }
-  50% { transform: translate3d(-2%, 2px, 0) skewX(3deg) scaleX(0.99); }
-  100% { transform: translate3d(-6%, 0, 0) skewX(6deg) scaleX(1.04); }
-}
-
-@keyframes ts-aurora-breathe {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  100% { transform: translate3d(0, -3px, 0) scale(1.02); }
+@keyframes ts-aurora-card-shift {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 100% 50%; }
 }
 
 @keyframes ts-aurora-ping {
@@ -1672,15 +1679,30 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-agent-bar-state {
-  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--ts-bg-elevated) 82%, transparent);
+  border: 1px solid var(--ts-rule-subtle);
+  font-size: 11px;
   font-weight: 600;
+  line-height: 1;
   color: var(--ts-ink-secondary);
   white-space: nowrap;
   flex: 0 0 auto;
+  box-sizing: border-box;
 }
 
-.ts-agent-bar.is-busy .ts-agent-bar-state { color: var(--ts-state-run); }
-.ts-agent-bar.is-delegated .ts-agent-bar-state { color: var(--ts-state-wait); }
+.ts-agent-bar.is-busy .ts-agent-bar-state {
+  color: var(--ts-state-run);
+  border-color: color-mix(in srgb, var(--ts-state-run) 35%, var(--ts-rule));
+}
+.ts-agent-bar.is-delegated .ts-agent-bar-state {
+  color: var(--ts-state-wait);
+  border-color: color-mix(in srgb, var(--ts-state-wait) 40%, var(--ts-rule));
+}
 .ts-agent-bar.is-user .ts-agent-bar-state { color: var(--ts-ink-primary); }
 
 .ts-agent-bar-center {
@@ -1709,10 +1731,11 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-agent-bar .ts-btn {
   height: 24px;
   padding: 0 8px;
+  border-radius: 4px;
   font-size: 11.5px;
 }
 
-/* Docked Approval Panel (incremental timer updates, separated policy scope) */
+/* Floating Approval Panel (elevated shadow + 7px card geometry separating cleanly from terminal text) */
 .ts-approval-stack {
   position: absolute;
   top: 10px;
@@ -1726,14 +1749,15 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-host-viewport.ts-agent-bar-visible > .ts-approval-stack {
-  top: 40px;
+  top: 42px;
 }
 
 .ts-approval-other-banner {
-  padding: 6px 10px;
+  padding: 7px 12px;
+  border-radius: 7px;
   background-color: var(--ts-delegated-bg);
-  border: 1px solid var(--ts-state-wait);
-  border-left: 3px solid var(--ts-state-wait);
+  border: 1px solid color-mix(in srgb, var(--ts-state-wait) 42%, var(--ts-rule));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.38);
   color: var(--ts-state-wait);
   font-family: var(--ts-font-sans);
   font-size: 11.5px;
@@ -1741,10 +1765,11 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-approval-card {
-  border-radius: 0;
+  border-radius: 7px;
+  overflow: hidden;
   background-color: var(--ts-bg-surface);
-  border: 1px solid var(--ts-state-wait);
-  border-left: 3px solid var(--ts-state-wait);
+  border: 1px solid color-mix(in srgb, var(--ts-state-wait) 42%, var(--ts-rule));
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48), 0 3px 10px rgba(0, 0, 0, 0.25);
   color: var(--ts-ink-primary);
   font-family: var(--ts-font-sans);
   display: flex;
@@ -1756,7 +1781,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--ts-rule-subtle);
   font-size: 12px;
 }
@@ -1778,6 +1803,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   color: var(--ts-ink-primary);
   background-color: var(--ts-bg-elevated);
   border: 1px solid var(--ts-rule);
+  border-radius: 4px;
   padding: 1px 6px;
   white-space: nowrap;
   flex: 0 0 auto;
@@ -1834,7 +1860,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-approval-progress {
-  height: 2px;
+  height: 2.5px;
   background-color: var(--ts-bg-deep);
 }
 
@@ -1849,13 +1875,15 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 /* ==========================================================================
-   Screen 4: Compact Space Modal (360px, radius 4px, square color radios)
+   Screen 4: Compact Space Modal (360px, radius 10px, backdrop blur, color swatches)
    ========================================================================== */
 .ts-modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 1250;
   background-color: var(--ts-backdrop);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1865,9 +1893,11 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-modal {
   width: 360px;
   max-width: calc(100vw - 24px);
-  border-radius: 4px;
+  border-radius: 10px;
+  overflow: hidden;
   background-color: var(--ts-bg-surface);
-  border: 1px solid var(--ts-rule);
+  border: 1px solid color-mix(in srgb, var(--ts-input-border) 48%, var(--ts-rule));
+  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.52), 0 4px 14px rgba(0, 0, 0, 0.28);
   color: var(--ts-ink-primary);
   color-scheme: var(--ts-color-scheme, dark);
   display: flex;
@@ -1879,8 +1909,9 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 16px;
+  padding: 13px 16px;
   border-bottom: 1px solid var(--ts-rule);
+  background-color: color-mix(in srgb, var(--ts-bg-elevated) 55%, var(--ts-bg-surface));
 }
 
 .ts-modal-preview-line {
@@ -1928,19 +1959,20 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   width: 100%;
   height: 32px;
   box-sizing: border-box;
-  border-radius: 2px;
-  border: 1px solid var(--ts-input-border);
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--ts-input-border) 75%, var(--ts-rule));
   background-color: var(--ts-bg-canvas);
   color: var(--ts-ink-primary);
   font-family: var(--ts-font-sans);
   font-size: 13px;
   padding: 0 10px;
   outline: none;
-  transition: border-color 120ms ease;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .ts-input:focus {
   border-color: var(--ts-focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ts-focus) 20%, transparent);
 }
 
 .ts-swatches {
@@ -1951,7 +1983,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-swatch {
   height: 26px;
-  border-radius: 2px;
+  border-radius: 5px;
   border: 1px solid transparent;
   cursor: pointer;
   padding: 0;
@@ -1962,9 +1994,13 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   transition: border-color 120ms ease;
 }
 
+.ts-swatch:hover {
+  border-color: var(--ts-input-border);
+}
+
 .ts-swatch.is-selected {
   border-color: var(--ts-ink-primary);
-  box-shadow: inset 0 0 0 1px var(--ts-bg-surface);
+  box-shadow: inset 0 0 0 1.5px var(--ts-bg-surface);
 }
 
 .ts-modal-footer {
@@ -1983,7 +2019,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 /* ==========================================================================
-   Optional Side Space Switcher Rail (54px, 0px radius, active side bar)
+   Optional Side Space Switcher Rail (54px, tactile 6px floating tiles)
    ========================================================================== */
 .ts-rail {
   position: absolute;
@@ -2015,12 +2051,12 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-rail-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .ts-rail-divider {
   height: 1px;
-  margin: 4px 8px;
+  margin: 4px 9px;
   background-color: var(--ts-rule);
 }
 
@@ -2031,10 +2067,10 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-space-btn {
   position: relative;
   height: 36px;
-  width: 100%;
-  border-radius: 0;
-  border: none;
-  border-left: 3px solid transparent;
+  width: calc(100% - 8px);
+  margin: 0 4px;
+  border-radius: 6px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--ts-ink-secondary);
   font-family: var(--ts-font-mono);
@@ -2044,15 +2080,27 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1px;
+  gap: 2px;
   cursor: pointer;
   padding: 0;
+  box-sizing: border-box;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.ts-host-viewport.ts-rail-right .ts-space-btn {
-  border-left: none;
-  border-right: 3px solid transparent;
+.ts-space-head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  line-height: 1;
+}
+
+.ts-space-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: 0 0 5px;
+  background-color: var(--ts-accent, var(--ts-state-run));
 }
 
 .ts-space-btn:hover {
@@ -2062,56 +2110,52 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-space-btn.is-active {
   background-color: var(--ts-bg-elevated);
-  border-left-color: var(--ts-accent, var(--ts-state-run));
+  border-color: color-mix(in srgb, var(--ts-input-border) 50%, var(--ts-rule));
   color: var(--ts-ink-primary);
-}
-
-.ts-host-viewport.ts-rail-right .ts-space-btn.is-active {
-  border-right-color: var(--ts-accent, var(--ts-state-run));
 }
 
 .ts-space-btn.is-delegated {
   color: var(--ts-state-wait);
+  background-color: color-mix(in srgb, var(--ts-state-wait) 8%, transparent);
+  border-color: color-mix(in srgb, var(--ts-state-wait) 34%, var(--ts-rule));
 }
 
 .ts-space-btn.is-agent-busy {
   color: var(--ts-state-run);
-  background-image: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--ts-aurora-1) 14%, transparent) 0%,
-    color-mix(in srgb, var(--ts-aurora-2) 10%, transparent) 55%,
-    color-mix(in srgb, var(--ts-aurora-3) 12%, transparent) 100%
-  );
-  border-left-color: var(--ts-state-run);
+  background-color: color-mix(in oklab, var(--ts-aurora-1) 10%, var(--ts-bg-surface));
+  border-color: color-mix(in oklab, var(--ts-aurora-1) 36%, var(--ts-rule));
 }
 
-.ts-host-viewport.ts-rail-right .ts-space-btn.is-agent-busy {
-  border-left-color: transparent;
-  border-right-color: var(--ts-state-run);
+.ts-space-btn.is-agent-busy .ts-space-dot {
+  background: linear-gradient(135deg, var(--ts-aurora-1), var(--ts-aurora-3));
 }
 
 .ts-space-count {
   font-size: 9.5px;
   font-weight: 500;
+  line-height: 1;
   color: var(--ts-ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .ts-add-btn {
   height: 30px;
-  margin: 4px 8px 0;
-  border-radius: 2px;
-  border: 1px dashed var(--ts-rule);
-  background: transparent;
+  width: calc(100% - 8px);
+  margin: 2px 4px 0;
+  border-radius: 6px;
+  border: 1px solid var(--ts-rule-subtle);
+  background-color: var(--ts-bg-surface);
   color: var(--ts-ink-secondary);
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .ts-add-btn:hover {
-  border-style: solid;
-  border-color: var(--ts-input-border);
+  border-color: var(--ts-rule);
+  background-color: var(--ts-bg-elevated);
   color: var(--ts-ink-primary);
 }
 
@@ -2134,10 +2178,14 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 .ts-mcp-indicator .ts-led {
   width: 6px;
   height: 6px;
+  border-radius: 50%;
   background-color: var(--ts-ink-muted);
 }
 
-.ts-mcp-indicator.is-running .ts-led { background-color: var(--ts-state-ok); }
+.ts-mcp-indicator.is-running .ts-led {
+  background-color: var(--ts-state-ok);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--ts-state-ok) 75%, transparent);
+}
 .ts-mcp-indicator.is-error .ts-led { background-color: var(--ts-state-err); }
 
 /* ==========================================================================
@@ -2189,6 +2237,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   .ts-agent-aurora *::after,
   .ts-agent-bar::after,
   .ts-ov-tile::before,
+  .ts-ov-tile::after,
   .ts-ov-screen::before,
   .ts-top-dot::after {
     animation: none !important;
@@ -2208,6 +2257,7 @@ body.no-animations .ts-agent-aurora *::before,
 body.no-animations .ts-agent-aurora *::after,
 body.no-animations .ts-agent-bar::after,
 body.no-animations .ts-ov-tile::before,
+body.no-animations .ts-ov-tile::after,
 body.no-animations .ts-ov-screen::before,
 body.no-animations .ts-top-dot::after {
   animation: none !important;

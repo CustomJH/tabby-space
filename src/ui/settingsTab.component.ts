@@ -606,7 +606,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             padding-bottom: 40px;
             display: flex;
             flex-direction: column;
-            gap: 24px;
+            gap: 26px;
             color: var(--ts-ink-primary, #E7EDF3);
             color-scheme: var(--ts-color-scheme, dark);
             font-family: var(--ts-font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Pretendard', system-ui, sans-serif);
@@ -636,6 +636,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             margin: 0 0 4px;
             font-size: 18px;
             font-weight: 600;
+            letter-spacing: -0.01em;
             color: var(--ts-ink-primary, #E7EDF3);
         }
         .ts-settings-sub {
@@ -648,8 +649,8 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             align-items: center;
             gap: 7px;
             height: 28px;
-            padding: 0 10px;
-            border-radius: 2px;
+            padding: 0 11px;
+            border-radius: 999px;
             border: 1px solid var(--ts-rule, #2C3741);
             background-color: var(--ts-bg-surface, #10161B);
             color: var(--ts-ink-secondary, #9AA8B5);
@@ -659,22 +660,26 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             flex: 0 0 auto;
         }
         .ts-status-sq {
-            width: 7px;
-            height: 7px;
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
             background-color: var(--ts-ink-muted, #6C7B88);
         }
         .ts-server-badge.is-live {
-            border-color: var(--ts-state-ok, #76C9A1);
+            border-color: color-mix(in srgb, var(--ts-state-ok, #76C9A1) 42%, var(--ts-rule, #2C3741));
             color: var(--ts-state-ok, #76C9A1);
         }
-        .ts-server-badge.is-live .ts-status-sq { background-color: var(--ts-state-ok, #76C9A1); }
+        .ts-server-badge.is-live .ts-status-sq {
+            background-color: var(--ts-state-ok, #76C9A1);
+            box-shadow: 0 0 6px color-mix(in srgb, var(--ts-state-ok, #76C9A1) 75%, transparent);
+        }
         .ts-server-badge.is-warn {
-            border-color: var(--ts-state-wait, #F4BA59);
+            border-color: color-mix(in srgb, var(--ts-state-wait, #F4BA59) 48%, var(--ts-rule, #2C3741));
             color: var(--ts-state-wait, #F4BA59);
         }
         .ts-server-badge.is-warn .ts-status-sq { background-color: var(--ts-state-wait, #F4BA59); }
         .ts-server-badge.is-err {
-            border-color: var(--ts-state-err, #FF827B);
+            border-color: color-mix(in srgb, var(--ts-state-err, #FF827B) 48%, var(--ts-rule, #2C3741));
             color: var(--ts-state-err, #FF827B);
         }
         .ts-server-badge.is-err .ts-status-sq { background-color: var(--ts-state-err, #FF827B); }
@@ -707,18 +712,19 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             flex: 0 0 auto;
         }
         .ts-error-bar {
+            margin-top: 8px;
             padding: 8px 10px;
-            border-bottom: 1px solid var(--ts-state-err, #FF827B);
+            border-radius: 5px;
+            border: 1px solid color-mix(in srgb, var(--ts-state-err, #FF827B) 55%, var(--ts-rule, #2C3741));
             background-color: var(--ts-btn-danger-bg, #2A1617);
             color: var(--ts-state-err, #FF827B);
             font-size: 12px;
         }
         .ts-endpoint-card {
             margin-top: 10px;
-            padding: 10px 12px;
+            padding: 11px 14px;
             border: 1px solid var(--ts-rule, #2C3741);
-            border-left: 3px solid var(--ts-state-run, #75CDF2);
-            border-radius: 2px;
+            border-radius: 7px;
             background-color: var(--ts-bg-surface, #10161B);
             display: flex;
             flex-direction: column;
@@ -814,6 +820,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         .ts-theme-chip {
             width: 11px;
             height: 11px;
+            border-radius: 3px;
             border: 1px solid var(--ts-rule, #2C3741);
             display: inline-block;
         }
@@ -838,8 +845,8 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             width: 100%;
             min-height: 112px;
             padding: 8px 10px;
-            border-radius: 2px;
-            border: 1px solid var(--ts-input-border, #6B7B89);
+            border-radius: 6px;
+            border: 1px solid color-mix(in srgb, var(--ts-input-border, #6B7B89) 75%, var(--ts-rule, #2C3741));
             background-color: var(--ts-bg-deep, #070B0E);
             color: var(--ts-ink-primary, #E7EDF3);
             font-size: 12px;
@@ -847,9 +854,11 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             resize: vertical;
             box-sizing: border-box;
             outline: none;
+            transition: border-color 120ms ease, box-shadow 120ms ease;
         }
         .ts-textarea:focus {
             border-color: var(--ts-focus, #8AC7F5);
+            box-shadow: 0 0 0 2px color-mix(in srgb, var(--ts-focus, #8AC7F5) 20%, transparent);
         }
         .ts-locale-actions {
             display: flex;
@@ -878,8 +887,8 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             display: inline-block;
             width: 40px;
             height: 22px;
-            border-radius: 2px;
-            border: 1px solid var(--ts-input-border, #6B7B89);
+            border-radius: 999px;
+            border: 1px solid color-mix(in srgb, var(--ts-input-border, #6B7B89) 80%, var(--ts-rule, #2C3741));
             background-color: var(--ts-bg-deep, #070B0E);
             box-sizing: border-box;
             transition: background-color 140ms ease, border-color 140ms ease;
@@ -893,7 +902,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             left: 3px;
             width: 14px;
             height: 14px;
-            border-radius: 1px;
+            border-radius: 50%;
             background-color: var(--ts-ink-muted, #6C7B88);
             transition: transform 140ms ease, background-color 140ms ease;
         }
@@ -915,21 +924,24 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         .ts-seg-group {
             display: inline-flex;
             flex-wrap: wrap;
+            gap: 2px;
+            padding: 2px;
             flex: 0 0 auto;
             max-width: 100%;
             border: 1px solid var(--ts-rule, #2C3741);
-            border-radius: 2px;
+            border-radius: 6px;
             background-color: var(--ts-bg-deep, #070B0E);
+            box-sizing: border-box;
         }
         .ts-seg-opt {
             position: relative;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            height: 28px;
-            padding: 0 11px;
+            height: 24px;
+            padding: 0 10px;
             margin: 0;
-            border-right: 1px solid var(--ts-rule, #2C3741);
+            border-radius: 4px;
             font-size: 12px;
             font-weight: 500;
             line-height: 1;
@@ -941,7 +953,6 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             user-select: none;
             transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
         }
-        .ts-seg-opt:last-child { border-right: none; }
         .ts-seg-opt:hover {
             background-color: var(--ts-bg-surface, #10161B);
             color: var(--ts-ink-primary, #E7EDF3);
@@ -957,7 +968,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         .ts-seg-opt.is-active {
             background-color: var(--ts-btn-primary-bg, #162736);
             color: var(--ts-btn-primary-ink, #E7EDF3);
-            box-shadow: inset 0 0 0 1px var(--ts-state-run, #75CDF2), inset 0 -2px 0 var(--ts-state-run, #75CDF2);
+            box-shadow:
+                0 1px 2px rgba(0, 0, 0, 0.22),
+                inset 0 0 0 1px color-mix(in srgb, var(--ts-state-run, #75CDF2) 68%, var(--ts-rule, #2C3741));
         }
         .ts-seg-opt:has(input:focus-visible) {
             outline: 2px solid var(--ts-focus, #8AC7F5);
@@ -967,17 +980,20 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         .ts-field {
             height: 30px;
             padding: 0 10px;
-            border-radius: 2px;
-            border: 1px solid var(--ts-input-border, #6B7B89);
+            border-radius: 5px;
+            border: 1px solid color-mix(in srgb, var(--ts-input-border, #6B7B89) 75%, var(--ts-rule, #2C3741));
             background-color: var(--ts-bg-surface, #10161B);
             color: var(--ts-ink-primary, #E7EDF3);
             font-size: 12.5px;
             outline: none;
             box-sizing: border-box;
             max-width: 100%;
-            transition: border-color 120ms ease;
+            transition: border-color 120ms ease, box-shadow 120ms ease;
         }
-        .ts-field:focus { border-color: var(--ts-focus, #8AC7F5); }
+        .ts-field:focus {
+            border-color: var(--ts-focus, #8AC7F5);
+            box-shadow: 0 0 0 2px color-mix(in srgb, var(--ts-focus, #8AC7F5) 20%, transparent);
+        }
         .ts-field-num { width: 108px; flex: 0 0 auto; }
         .ts-field-token { width: min(240px, 100%); flex: 0 1 240px; min-width: 160px; }
         .ts-field-grow { flex: 1 1 auto; min-width: 0; }
@@ -987,7 +1003,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             justify-content: center;
             height: 28px;
             padding: 0 10px;
-            border-radius: 2px;
+            border-radius: 5px;
             border: 1px solid var(--ts-rule, #2C3741);
             background-color: var(--ts-bg-surface, #10161B);
             color: var(--ts-ink-primary, #E7EDF3);
@@ -997,7 +1013,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             cursor: pointer;
             white-space: nowrap;
             flex: 0 0 auto;
-            transition: background-color 120ms ease, border-color 120ms ease;
+            transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
         }
         .ts-s-btn:hover {
             background-color: var(--ts-bg-elevated, #151C23);
@@ -1005,7 +1021,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         }
         .ts-s-btn-primary {
             background-color: var(--ts-btn-primary-bg, #162736);
-            border-color: var(--ts-state-run, #75CDF2);
+            border-color: color-mix(in srgb, var(--ts-state-run, #75CDF2) 56%, var(--ts-rule, #2C3741));
             color: var(--ts-btn-primary-ink, #E7EDF3);
         }
         .ts-s-btn-primary:hover {
@@ -1014,11 +1030,12 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         }
         .ts-s-btn-danger {
             background-color: var(--ts-btn-danger-bg, #2A1617);
-            border-color: var(--ts-state-err, #FF827B);
+            border-color: color-mix(in srgb, var(--ts-state-err, #FF827B) 75%, var(--ts-rule, #2C3741));
             color: var(--ts-state-err, #FF827B);
         }
         .ts-s-btn-danger:hover {
             background-color: var(--ts-btn-danger-hover, #381C1E);
+            border-color: var(--ts-state-err, #FF827B);
         }
         .ts-s-btn:disabled {
             opacity: 0.45;
@@ -1037,7 +1054,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             justify-content: space-between;
             gap: 8px 12px;
             flex-wrap: wrap;
-            padding: 9px 0;
+            padding: 10px 0;
             border-bottom: 1px solid var(--ts-rule-subtle, #1C252D);
         }
         .ts-client-info {
@@ -1057,14 +1074,16 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             font-size: 10px;
             font-weight: 600;
             line-height: 1.2;
-            padding: 1px 5px;
+            padding: 1px 6px;
+            border-radius: 4px;
             border: 1px solid var(--ts-rule, #2C3741);
             color: var(--ts-ink-muted, #6C7B88);
             white-space: nowrap;
             flex: 0 0 auto;
         }
         .ts-client-tag.is-detected {
-            border-color: var(--ts-state-run, #75CDF2);
+            border-color: color-mix(in srgb, var(--ts-state-run, #75CDF2) 55%, var(--ts-rule, #2C3741));
+            background-color: color-mix(in srgb, var(--ts-state-run, #75CDF2) 10%, transparent);
             color: var(--ts-state-run, #75CDF2);
         }
         .ts-client-state {
@@ -1100,6 +1119,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         }
         .ts-s-btn.is-copied {
             background-color: var(--ts-bg-surface, #10161B);
+            background-image: none;
             border-color: var(--ts-state-ok, #76C9A1);
             color: var(--ts-state-ok, #76C9A1);
         }
@@ -1128,9 +1148,10 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             min-width: 0;
         }
         .ts-color-bar {
-            width: 3px;
-            height: 16px;
-            flex: 0 0 3px;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            flex: 0 0 8px;
         }
         .ts-space-name {
             font-size: 13px;
@@ -1144,19 +1165,22 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         .ts-snippet-tabs {
             display: inline-flex;
             flex-wrap: wrap;
+            gap: 2px;
+            padding: 2px;
             max-width: 100%;
             border: 1px solid var(--ts-rule, #2C3741);
-            border-radius: 2px;
-            background-color: var(--ts-bg-surface, #10161B);
+            border-radius: 6px;
+            background-color: var(--ts-bg-deep, #070B0E);
+            box-sizing: border-box;
         }
         .ts-tab-btn {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            height: 26px;
+            height: 24px;
             padding: 0 10px;
             border: none;
-            border-right: 1px solid var(--ts-rule, #2C3741);
+            border-radius: 4px;
             background: transparent;
             color: var(--ts-ink-secondary, #9AA8B5);
             font-size: 12px;
@@ -1165,15 +1189,21 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             white-space: nowrap;
             flex: 0 0 auto;
             cursor: pointer;
+            transition: background-color 120ms ease, color 120ms ease;
         }
-        .ts-tab-btn:last-child { border-right: none; }
+        .ts-tab-btn:hover {
+            background-color: var(--ts-bg-surface, #10161B);
+            color: var(--ts-ink-primary, #E7EDF3);
+        }
         .ts-tab-btn.is-active {
             background-color: var(--ts-bg-elevated, #151C23);
             color: var(--ts-ink-primary, #E7EDF3);
-            box-shadow: inset 0 -2px 0 var(--ts-state-run, #75CDF2);
+            box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ts-state-run, #75CDF2) 55%, var(--ts-rule, #2C3741));
         }
         .ts-snippet-box {
             margin-top: 10px;
+            border-radius: 6px;
+            overflow: hidden;
             border: 1px solid var(--ts-rule, #2C3741);
             background-color: var(--ts-bg-deep, #070B0E);
         }
