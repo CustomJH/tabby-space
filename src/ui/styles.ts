@@ -71,12 +71,14 @@ export const TABBY_SPACE_CSS = `
 
 .ts-host-viewport.ts-rail-left > .ts-empty-space,
 .ts-host-viewport.ts-rail-left > .ts-agent-bar,
+.ts-host-viewport.ts-rail-left > .ts-agent-shield,
 .ts-host-viewport.ts-rail-left > .ts-agent-aurora {
   left: 54px;
 }
 
 .ts-host-viewport.ts-rail-right > .ts-empty-space,
 .ts-host-viewport.ts-rail-right > .ts-agent-bar,
+.ts-host-viewport.ts-rail-right > .ts-agent-shield,
 .ts-host-viewport.ts-rail-right > .ts-agent-aurora {
   right: 54px;
 }
@@ -88,6 +90,16 @@ export const TABBY_SPACE_CSS = `
 /* Hide tab headers that belong to inactive spaces */
 tab-header.tabby-space-hidden {
   display: none !important;
+}
+
+/* Lock tab headers against user close/menu/rename/drag while AI owns the space */
+tab-header.tabby-space-ai-locked {
+  pointer-events: none !important;
+  user-select: none !important;
+}
+
+tab-header.tabby-space-ai-locked .buttons {
+  opacity: 0.25 !important;
 }
 
 /* Measure background agent terminals invisibly so xterm resize$ starts PTY/SSH */
@@ -1733,6 +1745,25 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   padding: 0 8px;
   border-radius: 4px;
   font-size: 11.5px;
+}
+
+.ts-takeover-btn.is-nudge {
+  background-color: var(--ts-btn-warn-hover);
+  border-color: var(--ts-state-wait);
+}
+
+/* Transparent Interaction Lock Shield over AI-Owned Terminal Viewport */
+.ts-agent-shield {
+  position: absolute;
+  top: 32px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 48;
+  pointer-events: auto;
+  user-select: none;
+  cursor: default;
+  background: transparent;
 }
 
 /* Floating Approval Panel (elevated shadow + 7px card geometry separating cleanly from terminal text) */

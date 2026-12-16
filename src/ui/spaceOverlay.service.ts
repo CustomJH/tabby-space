@@ -2,6 +2,7 @@ import { Injectable, OnDestroy } from '@angular/core'
 import { Subscription } from 'rxjs'
 import { TabbySpaceBridge } from '../adapters/tabbyBridge'
 import { McpServerStatus } from '../mcp/httpServer'
+import { isSpaceAiControlled, shouldAllowKeyInAiLockedView } from '../core/bridgeHelpers'
 import { SpaceSnapshot } from '../core/spaceManager'
 import {
     ApprovalRequestInfo,
@@ -47,7 +48,9 @@ export class SpaceOverlayService implements OnDestroy {
     private overviewController: SpaceOverviewController | null = null
     private overviewOpen = false
     private agentBarEl: HTMLElement | null = null
+    private shieldEl: HTMLDivElement | null = null
     private auroraEl: HTMLDivElement | null = null
+    private takeoverNudgeTimer: ReturnType<typeof setTimeout> | null = null
     private emptyEl: HTMLElement | null = null
     private homeController: SpaceHomeController | null = null
     private approvalStackEl: HTMLElement | null = null
@@ -74,6 +77,32 @@ export class SpaceOverlayService implements OnDestroy {
             ev.preventDefault()
             this.setOverviewOpen(false, true)
         }
+    }
+
+    private readonly handleWindowKeyCapture = (ev: KeyboardEvent): void => {
+        if (!this.shouldInterceptAiLockedInput()) {
+            return
+        }
+        const target = ev.target as { closest?: (selector: string) => unknown } | null
+        if (shouldAllowKeyInAiLockedView(target, ev.key, ev)) {
+            return
+        }
+        ev.preventDefault()
+        ev.stopPropagation()
+        ev.stopImmediatePropagation()
+        if (ev.type === 'keydown') {
+            this.nudgeTakeoverButton()
+        }
+    }
+
+    private readonly handleWindowBlockingCapture = (ev: Event): void => {
+        if (!this.shouldInterceptAiLockedInput()) {
+            return
+        }
+        ev.preventDefault()
+        ev.stopPropagation()
+        ev.stopImmediatePropagation()
+        this.nudgeTakeoverButton()
     }
 
     private latestSnapshot: SpaceSnapshot
@@ -111,6 +140,7 @@ export class SpaceOverlayService implements OnDestroy {
         })
 
         document.addEventListener('keydown', this.handleDocKeydown)
+        this.bindAiLockWindowCapture()
         this.bindAppStreams()
         this.tryMount()
         if (!this.mounted) {
@@ -129,6 +159,11 @@ export class SpaceOverlayService implements OnDestroy {
         this.clearMountTimer()
         this.clearApprovalTicker()
         this.clearOverviewTicker()
+        if (this.takeoverNudgeTimer) {
+            clearTimeout(this.takeoverNudgeTimer)
+            this.takeoverNudgeTimer = null
+        }
+        this.unbindAiLockWindowCapture()
         this.subs.unsubscribe()
         this.unsubSpace?.()
         this.unsubApproval?.()
@@ -151,6 +186,8 @@ export class SpaceOverlayService implements OnDestroy {
         this.overviewEl?.remove()
         this.railEl?.remove()
         this.agentBarEl?.remove()
+        this.shieldEl?.remove()
+        this.shieldEl = null
         this.auroraEl?.remove()
         this.auroraEl = null
         this.emptyEl?.remove()
@@ -307,6 +344,9 @@ export class SpaceOverlayService implements OnDestroy {
         this.agentBarEl.className = 'ts-agent-bar'
         this.agentBarEl.style.display = 'none'
         viewport.appendChild(this.agentBarEl)
+
+        this.shieldEl = this.createAgentShieldLayer()
+        viewport.appendChild(this.shieldEl)
 
         this.auroraEl = createAgentAuroraLayer()
         viewport.appendChild(this.auroraEl)
@@ -475,6 +515,8 @@ export class SpaceOverlayService implements OnDestroy {
             return
         }
         const activeSpaceId = this.latestSnapshot.activeSpaceId
+        const activeSpace = this.latestSnapshot.spaces.find(s => s.id === activeSpaceId)
+        const aiLocked = isSpaceAiControlled(activeSpace)
         const headers = Array.from(this.shellEl.querySelectorAll('.tab-bar > .tabs > tab-header')) as HTMLElement[]
         const tabs = this.bridge.app.tabs
 
@@ -482,13 +524,14 @@ export class SpaceOverlayService implements OnDestroy {
             const headerEl = headers[i]
             const tab = this.resolveTabForHeader(headerEl, tabs[i])
             if (!tab) {
-                headerEl.classList.remove('tabby-space-hidden')
+                headerEl.classList.remove('tabby-space-hidden', 'tabby-space-ai-locked')
                 continue
             }
             const tabId = this.bridge.getTabId(tab)
             const record = this.bridge.spaceManager.getTab(tabId)
             const belongsHere = !record || record.spaceId === activeSpaceId
             headerEl.classList.toggle('tabby-space-hidden', !belongsHere)
+            headerEl.classList.toggle('tabby-space-ai-locked', belongsHere && aiLocked)
         }
     }
 
@@ -622,6 +665,7 @@ export class SpaceOverlayService implements OnDestroy {
         if (!active || active.kind !== 'agent') {
             this.viewportEl?.classList.remove('ts-agent-bar-visible')
             this.agentBarEl.style.display = 'none'
+            this.syncAgentShield(null)
             this.syncAgentAurora(null)
             return
         }
@@ -636,7 +680,87 @@ export class SpaceOverlayService implements OnDestroy {
             this.buildAgentBarCenter(active),
             this.buildAgentBarActions(active),
         )
+        this.syncAgentShield(active)
         this.syncAgentAurora(active)
+    }
+
+    private syncAgentShield (active: SpaceRecord | null): void {
+        if (!this.shieldEl) {
+            return
+        }
+        const locked = isSpaceAiControlled(active)
+        this.shieldEl.style.display = locked ? 'block' : 'none'
+        if (locked) {
+            const focusedEl = document.activeElement as HTMLElement | null
+            if (focusedEl && (focusedEl.closest('tab-body') || focusedEl.closest('.ts-empty-space'))) {
+                focusedEl.blur()
+            }
+        }
+    }
+
+    private shouldInterceptAiLockedInput (): boolean {
+        if (!this.mounted || this.overviewOpen || Boolean(this.modalEl)) {
+            return false
+        }
+        const active = this.latestSnapshot.spaces.find(s => s.id === this.latestSnapshot.activeSpaceId)
+        return isSpaceAiControlled(active)
+    }
+
+    private bindAiLockWindowCapture (): void {
+        if (typeof window === 'undefined') {
+            return
+        }
+        window.addEventListener('keydown', this.handleWindowKeyCapture, true)
+        window.addEventListener('keyup', this.handleWindowKeyCapture, true)
+        window.addEventListener('keypress', this.handleWindowKeyCapture, true)
+        window.addEventListener('beforeinput', this.handleWindowBlockingCapture, true)
+        window.addEventListener('paste', this.handleWindowBlockingCapture, true)
+        window.addEventListener('drop', this.handleWindowBlockingCapture, true)
+    }
+
+    private unbindAiLockWindowCapture (): void {
+        if (typeof window === 'undefined') {
+            return
+        }
+        window.removeEventListener('keydown', this.handleWindowKeyCapture, true)
+        window.removeEventListener('keyup', this.handleWindowKeyCapture, true)
+        window.removeEventListener('keypress', this.handleWindowKeyCapture, true)
+        window.removeEventListener('beforeinput', this.handleWindowBlockingCapture, true)
+        window.removeEventListener('paste', this.handleWindowBlockingCapture, true)
+        window.removeEventListener('drop', this.handleWindowBlockingCapture, true)
+    }
+
+    private createAgentShieldLayer (): HTMLDivElement {
+        const shield = document.createElement('div')
+        shield.className = 'ts-agent-shield'
+        shield.setAttribute('aria-hidden', 'true')
+        shield.style.display = 'none'
+        const blockPointer = (ev: Event): void => {
+            ev.preventDefault()
+            ev.stopPropagation()
+            if (ev.type === 'mousedown' || ev.type === 'contextmenu') {
+                this.nudgeTakeoverButton()
+            }
+        }
+        for (const evt of ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'wheel', 'dragstart', 'dragenter', 'dragover', 'drop']) {
+            shield.addEventListener(evt, blockPointer)
+        }
+        return shield
+    }
+
+    private nudgeTakeoverButton (): void {
+        const btn = this.agentBarEl?.querySelector('.ts-takeover-btn') as HTMLButtonElement | null
+        if (!btn) {
+            return
+        }
+        btn.classList.add('is-nudge')
+        if (this.takeoverNudgeTimer) {
+            clearTimeout(this.takeoverNudgeTimer)
+        }
+        this.takeoverNudgeTimer = setTimeout(() => {
+            btn.classList.remove('is-nudge')
+            this.takeoverNudgeTimer = null
+        }, 420)
     }
 
     private syncAgentAurora (active: SpaceRecord | null): void {
@@ -710,7 +834,7 @@ export class SpaceOverlayService implements OnDestroy {
         const ctrlBtn = document.createElement('button')
         ctrlBtn.type = 'button'
         if (active.ownership === 'agent') {
-            ctrlBtn.className = 'ts-btn ts-btn-warn'
+            ctrlBtn.className = 'ts-btn ts-btn-warn ts-takeover-btn'
             ctrlBtn.textContent = t('overview.takeControl')
             ctrlBtn.addEventListener('click', () => this.bridge.takeControlByUser(active.id))
         } else {

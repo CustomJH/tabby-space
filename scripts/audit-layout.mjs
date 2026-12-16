@@ -181,10 +181,6 @@ function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Rec
                     <label class="ts-seg-opt"><input type="radio" name="tsApprovalMode" /><span>\${escapeHtml(t('approval.modeApprove'))}</span></label>
                 </div>
             </div>
-            <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.autoTakeover'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.autoTakeoverDesc'))}</div></div>
-                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
-            </div>
         </section>
         <section class="ts-section">
             <div class="ts-section-head"><h5 class="ts-section-title">\${escapeHtml(t('settings.sec4Title'))}</h5><span class="ts-mono ts-muted">2</span></div>
@@ -635,12 +631,32 @@ function buildDomCheckScript () {
         }
         const rail = stage.querySelector(".ts-rail");
         const agentBar = stage.querySelector(".ts-agent-bar");
+        const shield = stage.querySelector(".ts-agent-shield");
         const aurora = stage.querySelector(".ts-agent-aurora");
         if (rail && agentBar && isVisible(rail) && isVisible(agentBar)) {
             const rr = rail.getBoundingClientRect();
             const ar = agentBar.getBoundingClientRect();
             if (Math.min(rr.right, ar.right) - Math.max(rr.left, ar.left) > 1 && Math.min(rr.bottom, ar.bottom) - Math.max(rr.top, ar.top) > 1) {
                 findings.push({ kind: "rail-overlap", el: ".ts-rail <> .ts-agent-bar", detail: "rail overlaps agent bar" });
+            }
+        }
+        if (shield && isVisible(shield)) {
+            const sst = getComputedStyle(shield);
+            if (sst.pointerEvents !== "auto") {
+                findings.push({ kind: "shield-not-blocking", el: ".ts-agent-shield", detail: "pointerEvents=" + sst.pointerEvents });
+            }
+            const shr = shield.getBoundingClientRect();
+            if (rail && isVisible(rail)) {
+                const rr = rail.getBoundingClientRect();
+                if (Math.min(rr.right, shr.right) - Math.max(rr.left, shr.left) > 1 && Math.min(rr.bottom, shr.bottom) - Math.max(rr.top, shr.top) > 1) {
+                    findings.push({ kind: "shield-rail-overlap", el: ".ts-rail <> .ts-agent-shield", detail: "shield overlaps rail" });
+                }
+            }
+            if (agentBar && isVisible(agentBar)) {
+                const ar = agentBar.getBoundingClientRect();
+                if (shr.top < ar.bottom - 1) {
+                    findings.push({ kind: "shield-bar-overlap", el: ".ts-agent-bar <> .ts-agent-shield", detail: "shieldTop=" + Math.round(shr.top) + " < barBottom=" + Math.round(ar.bottom) });
+                }
             }
         }
         if (aurora && isVisible(aurora)) {

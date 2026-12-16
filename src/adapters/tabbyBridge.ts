@@ -29,11 +29,17 @@ import {
 import { ApprovalManager } from '../core/approvalManager'
 import {
     bindPaneOwnership,
+    ClosableTabLike,
+    GuardableTerminalLike,
+    guardTerminalUserControl,
+    guardTopTabUserClose,
+    isSpaceAiControlled,
     isTerminalSessionClosed as checkTerminalSessionClosed,
     observeSplitTabPanes,
     PaneOwnershipEntry,
     resolveQuickConnectFromProviders,
     SplitTabObservableLike,
+    syncTerminalReadOnlyLock,
     TerminalSessionSnapshotLike,
     TrackableTerminalLike,
     trackTerminalSessionClose,
@@ -141,9 +147,6 @@ interface PendingAgentOpen {
     prevSpaceId: string
 }
 
-// Ignore xterm focus-in/out report escape sequences when detecting human typing.
-const FOCUS_REPORT_IN = '\x1b[I'
-const FOCUS_REPORT_OUT = '\x1b[O'
 const SPLIT_DIRECTION_MAP: Record<SplitPaneDirection, SplitDirection> = {
     right: 'r',
     bottom: 'b',
@@ -170,7 +173,10 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     private readonly sessionPaneOwners = new WeakMap<object, PaneOwnershipEntry<BaseTabComponent>>()
     private readonly trackedSessionSplits = new WeakSet<object>()
     private readonly closedTerminals = new WeakSet<object>()
+    private readonly closeGuardByTopTab = new WeakMap<object, () => void>()
     private readonly sftpCache = new WeakMap<object, Promise<SFTPSession>>()
+    private unsubSpaceLocks: (() => void) | null = null
+    private agentInputDepth = 0
     private tabSeq = 0
     private pendingAgentOpen: PendingAgentOpen | null = null
     private openTabQueue: Promise<unknown> = Promise.resolve()
@@ -210,6 +216,10 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             return
         }
         this.initialized = true
+
+        this.unsubSpaceLocks = this.spaceManager.subscribe(() => {
+            this.syncAllTerminalLocks()
+        })
 
         this.subs.add(
             this.config.ready$.subscribe(() => {
@@ -268,6 +278,8 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     }
 
     ngOnDestroy (): void {
+        this.unsubSpaceLocks?.()
+        this.unsubSpaceLocks = null
         this.subs.unsubscribe()
         for (const sub of this.inputSubsByTabId.values()) {
             sub.unsubscribe()
@@ -301,7 +313,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             syncColorScheme: raw.syncColorScheme ?? DEFAULT_TABBY_SPACE_CONFIG.syncColorScheme,
             language: rawLanguage,
             customLocaleJson: typeof raw.customLocaleJson === 'string' ? raw.customLocaleJson : '',
-            autoTakeoverOnUserInput: raw.autoTakeoverOnUserInput ?? DEFAULT_TABBY_SPACE_CONFIG.autoTakeoverOnUserInput,
+            autoTakeoverOnUserInput: false,
             defaultUserSpaceId: raw.defaultUserSpaceId || DEFAULT_USER_SPACE_ID,
             userSpaces: Array.isArray(raw.userSpaces) && raw.userSpaces.length > 0
                 ? raw.userSpaces
@@ -323,6 +335,10 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         const target = this.config.store.tabbySpace as Record<string, unknown>
         for (const [key, value] of Object.entries(patch)) {
             if (value === undefined) {
+                continue
+            }
+            if (key === 'autoTakeoverOnUserInput') {
+                target.autoTakeoverOnUserInput = false
                 continue
             }
             if (key === 'mcpPort') {
@@ -568,13 +584,19 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     }
 
     takeControlByUser (spaceId: string): void {
+        for (const tab of this.spaceManager.getTabsInSpace(spaceId)) {
+            this.commandRunner.cancelTab(tab.tabId, 'User took control of the space')
+        }
         this.spaceManager.takeControlByUser(spaceId)
         this.approvalManager.denyAllForSpace(spaceId, 'User took control of the space')
         this.sftpTransfers.cancelForSpace(spaceId)
+        this.syncAllTerminalLocks()
+        this.focusActiveSpaceTerminal(spaceId)
     }
 
     returnControlToAgent (spaceId: string): void {
         this.spaceManager.returnControlToAgent(spaceId)
+        this.syncAllTerminalLocks()
     }
 
     decideApproval (approvalId: string, decision: ApprovalDecision): void {
@@ -1280,7 +1302,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         const live = this.resolvePaneTerminal(liveRecord.tabId, params.paneIndex)
 
         return this.withActivity(space.id, 'send_input', this.t('bridge.actSendInput', { label: liveRecord.label }), async () => {
-            live.term.sendInput(payload)
+            this.sendAgentTerminalInput(live.term, payload)
             return { sent: true, bytes: Buffer.byteLength(payload, 'utf8') }
         })
     }
@@ -1396,7 +1418,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                     return false
                 }
                 try {
-                    resolved.term.sendInput('\x03')
+                    this.sendAgentTerminalInput(resolved.term, '\x03')
                     return true
                 } catch {
                     return false
@@ -1942,6 +1964,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                 this.spaceManager.registerTab(tabId, { origin: 'user' })
             }
             this.attachSessionObserver(tabId, top)
+            this.attachUserInputGuard(tabId, top)
         }
     }
 
@@ -1973,6 +1996,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             this.spaceManager.registerTab(tabId, { origin: 'user' })
         }
         this.attachSessionObserver(tabId, top)
+        this.attachUserInputGuard(tabId, top)
     }
 
     private handleTabRemoved (tab: BaseTabComponent): void {
@@ -2150,7 +2174,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         return {
             tabId,
             paneIndex,
-            sendInput: (data: string) => term.sendInput(data),
+            sendInput: (data: string) => this.sendAgentTerminalInput(term, data),
             subscribeOutput: (onData: (chunk: string) => void, onComplete?: () => void) => {
                 const sub = term.output$.subscribe({
                     next: chunk => onData(chunk),
@@ -2215,41 +2239,80 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         }
     }
 
+    private sendAgentTerminalInput (term: BaseTerminalTabComponent<any>, data: string): void {
+        this.agentInputDepth++
+        try {
+            term.sendInput(data)
+        } finally {
+            this.agentInputDepth = Math.max(0, this.agentInputDepth - 1)
+        }
+    }
+
+    private isTabAiLocked (tabId: string | undefined): boolean {
+        if (!tabId) {
+            return false
+        }
+        const tabRecord = this.spaceManager.getTab(tabId)
+        if (!tabRecord) {
+            return false
+        }
+        return isSpaceAiControlled(this.spaceManager.getSpace(tabRecord.spaceId))
+    }
+
+    private isTerminalAiLocked (term: BaseTerminalTabComponent<any>, fallbackTabId: string): boolean {
+        const liveTop = this.resolveTopTab(term)
+        const liveTabId = this.tabIds.get(liveTop) ?? fallbackTabId
+        return this.isTabAiLocked(liveTabId)
+    }
+
+    private syncAllTerminalLocks (): void {
+        for (const [tabId, topTab] of this.tabsById.entries()) {
+            const locked = this.isTabAiLocked(tabId)
+            if (topTab instanceof SplitTabComponent) {
+                for (const child of topTab.getAllTabs()) {
+                    if (isTerminalTab(child)) {
+                        syncTerminalReadOnlyLock(child as unknown as GuardableTerminalLike, locked)
+                    }
+                }
+            } else if (isTerminalTab(topTab)) {
+                syncTerminalReadOnlyLock(topTab as unknown as GuardableTerminalLike, locked)
+            }
+        }
+    }
+
+    private focusActiveSpaceTerminal (spaceId: string): void {
+        if (this.spaceManager.getActiveSpaceId() !== spaceId) {
+            return
+        }
+        const active = this.app.activeTab
+        if (!active) {
+            return
+        }
+        const term = this.unwrapTerminalTab(active)
+        term?.frontend?.focus?.()
+    }
+
     private bindSingleTerminalInputGuard (term: BaseTerminalTabComponent<any>, fallbackTabId: string): () => void {
         const paneSub = new Subscription()
-        const bindInput = (): void => {
-            if (!term.frontend || paneSub.closed) {
-                return
-            }
-            paneSub.add(
-                term.input$.subscribe((buf: Buffer) => {
-                    if (!this.getConfig().autoTakeoverOnUserInput) {
-                        return
-                    }
-                    const str = buf.toString('utf8')
-                    if (!str || str === FOCUS_REPORT_IN || str === FOCUS_REPORT_OUT) {
-                        return
-                    }
-                    const liveTop = this.resolveTopTab(term)
-                    const liveTabId = this.tabIds.get(liveTop) ?? fallbackTabId
-                    const tabRecord = this.spaceManager.getTab(liveTabId)
-                    if (!tabRecord) {
-                        return
-                    }
-                    const space = this.spaceManager.getSpace(tabRecord.spaceId)
-                    if (space && space.kind === 'agent' && space.ownership === 'agent') {
-                        this.takeControlByUser(space.id)
-                    }
-                }),
-            )
-        }
+        const isLocked = (): boolean => this.isTerminalAiLocked(term, fallbackTabId)
+        const disposeGuard = guardTerminalUserControl(
+            term as unknown as GuardableTerminalLike,
+            isLocked,
+            () => this.agentInputDepth > 0,
+        )
+        paneSub.add(disposeGuard)
 
+        const syncLock = (): void => {
+            if (!paneSub.closed) {
+                syncTerminalReadOnlyLock(term as unknown as GuardableTerminalLike, isLocked())
+            }
+        }
         if (term.frontendIsReady && term.frontend) {
-            bindInput()
+            syncLock()
         } else {
             const readySub = term.frontendReady$.subscribe(() => {
                 readySub.unsubscribe()
-                bindInput()
+                syncLock()
             })
             paneSub.add(readySub)
         }
@@ -2258,6 +2321,19 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
     private attachUserInputGuard (tabId: string, topTab: BaseTabComponent): void {
         const groupSub = this.getTabSubscriptionGroup(tabId)
+        if (!this.closeGuardByTopTab.has(topTab)) {
+            const disposeClose = guardTopTabUserClose(
+                topTab as unknown as ClosableTabLike,
+                () => this.isTabAiLocked(this.tabIds.get(topTab) ?? tabId),
+            )
+            this.closeGuardByTopTab.set(topTab, disposeClose)
+            groupSub.add(() => {
+                if (this.closeGuardByTopTab.get(topTab) === disposeClose) {
+                    this.closeGuardByTopTab.delete(topTab)
+                }
+                disposeClose()
+            })
+        }
         const attachTerminal = (candidate: BaseTabComponent): void => {
             if (!isTerminalTab(candidate)) {
                 return

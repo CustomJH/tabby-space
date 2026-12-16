@@ -79,7 +79,7 @@ export const KO_MESSAGES: MessageCatalog = {
     'home.localShell': '로컬 셸',
     'home.delegatedBanner': '수동 입력 대기: {reason}',
     'home.delegatedFallback': '필요한 터미널을 열거나 제어권을 돌려주세요.',
-    'home.emptyAgentNotice': '열린 탭이 없는 에이전트 스페이스입니다. MCP 도구가 탭을 열거나 아래 목록에서 직접 실행할 수 있습니다.',
+    'home.emptyAgentNotice': '열린 탭이 없는 에이전트 스페이스입니다. 에이전트 작업을 대기 중이며 직접 제어를 누르면 수동으로 열 수 있습니다.',
     'home.activeAgents': '활성 에이전트 스페이스 ({count})',
 
     // Overview
@@ -122,7 +122,7 @@ export const KO_MESSAGES: MessageCatalog = {
     'agent.delegatedHint': '수동 작업을 마친 뒤 에이전트에게 제어권을 돌려주세요.',
     'agent.pausedHint': '에이전트 명령 일시 정지됨',
     'agent.runningHint': '명령 실행 중',
-    'agent.takeoverHint': '직접 입력하면 제어권이 사용자에게 넘어옵니다',
+    'agent.takeoverHint': '터미널을 조작하려면 직접 제어를 누르세요',
     'agent.spaceApprovalApprove': '이 스페이스: 명령 승인',
     'agent.spaceApprovalAuto': '이 스페이스: 자동 실행',
     'agent.spaceApprovalTitle': '이 스페이스의 명령 승인 방식 전환',

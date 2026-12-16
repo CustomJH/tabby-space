@@ -164,7 +164,7 @@ export const DEFAULT_TABBY_SPACE_CONFIG: TabbySpaceConfig = {
     syncColorScheme: true,
     language: 'auto',
     customLocaleJson: '',
-    autoTakeoverOnUserInput: true,
+    autoTakeoverOnUserInput: false,
     defaultUserSpaceId: DEFAULT_USER_SPACE_ID,
     userSpaces: [
         {

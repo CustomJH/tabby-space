@@ -289,3 +289,145 @@ export async function resolveQuickConnectFromProviders<P extends { type?: string
 
     return null
 }
+
+export interface SpaceOwnershipLike {
+    kind?: string
+    ownership?: string
+}
+
+export interface XtermLockTargetLike {
+    options?: { disableStdin?: boolean }
+    textarea?: { readOnly?: boolean, tabIndex?: number, blur?: () => void } | null
+    blur?: () => void
+}
+
+export interface GuardableTerminalLike {
+    frontend?: { xterm?: XtermLockTargetLike } | null
+    element?: { nativeElement?: { contains?: (node: unknown) => boolean } | null } | null
+    hasFocus?: boolean
+    sendInput (data: string | Buffer): void
+    paste?: () => Promise<void>
+}
+
+export interface ClosableTabLike {
+    canClose?: () => Promise<boolean>
+}
+
+/** True while an Agent Space is owned by the AI (`직접 제어` has not been clicked and not handed off). */
+export function isSpaceAiControlled (space: SpaceOwnershipLike | null | undefined): boolean {
+    return Boolean(space && space.kind === 'agent' && space.ownership === 'agent')
+}
+
+/** Synchronizes xterm stdin lock and removes terminal focus while AI owns the space. */
+export function syncTerminalReadOnlyLock (term: GuardableTerminalLike, locked: boolean): void {
+    const xterm = term.frontend?.xterm
+    if (xterm?.options) {
+        xterm.options.disableStdin = locked
+    }
+    if (xterm?.textarea) {
+        xterm.textarea.readOnly = locked
+        xterm.textarea.tabIndex = locked ? -1 : 0
+    }
+    if (!locked) {
+        return
+    }
+    xterm?.blur?.()
+    xterm?.textarea?.blur?.()
+    if (term.hasFocus) {
+        term.hasFocus = false
+    }
+    if (typeof document !== 'undefined') {
+        const activeEl = document.activeElement as { blur?: () => void } | null
+        const root = term.element?.nativeElement
+        if (activeEl && root && typeof root.contains === 'function' && root.contains(activeEl)) {
+            activeEl.blur?.()
+        }
+    }
+}
+
+/** Blocks user `sendInput` and `paste` on AI-owned terminals while letting MCP programmatic writes pass. */
+export function guardTerminalUserControl (
+    term: GuardableTerminalLike,
+    isLocked: () => boolean,
+    isAgentAllowed: () => boolean,
+): () => void {
+    const origSendInput = term.sendInput
+    const origPaste = typeof term.paste === 'function' ? term.paste : null
+
+    const wrappedSendInput = function (this: GuardableTerminalLike, data: string | Buffer): void {
+        if (isLocked() && !isAgentAllowed()) {
+            return
+        }
+        origSendInput.call(this, data)
+    }
+    term.sendInput = wrappedSendInput
+
+    let wrappedPaste: (() => Promise<void>) | null = null
+    if (origPaste) {
+        wrappedPaste = function (this: GuardableTerminalLike): Promise<void> {
+            if (isLocked() && !isAgentAllowed()) {
+                return Promise.resolve()
+            }
+            return origPaste.call(this)
+        }
+        term.paste = wrappedPaste
+    }
+
+    syncTerminalReadOnlyLock(term, isLocked())
+
+    return () => {
+        if (term.sendInput === wrappedSendInput) {
+            term.sendInput = origSendInput
+        }
+        if (origPaste && wrappedPaste && term.paste === wrappedPaste) {
+            term.paste = origPaste
+        }
+        syncTerminalReadOnlyLock(term, false)
+    }
+}
+
+/** Prevents user-initiated `closeTab(tab, true)` (`×`, middle-click, `Cmd+W`) while AI owns the space. */
+export function guardTopTabUserClose (tab: ClosableTabLike, isLocked: () => boolean): () => void {
+    const origCanClose = typeof tab.canClose === 'function' ? tab.canClose : null
+    if (!origCanClose) {
+        return () => undefined
+    }
+    const wrappedCanClose = function (this: ClosableTabLike): Promise<boolean> {
+        if (isLocked()) {
+            return Promise.resolve(false)
+        }
+        return origCanClose.call(this)
+    }
+    tab.canClose = wrappedCanClose
+    return () => {
+        if (tab.canClose === wrappedCanClose) {
+            tab.canClose = origCanClose
+        }
+    }
+}
+
+export interface KeyModifierState {
+    ctrlKey?: boolean
+    metaKey?: boolean
+    altKey?: boolean
+}
+
+const AI_LOCK_ALLOWED_CONTROL_SELECTOR = '.ts-agent-bar, .ts-approval-stack, .ts-rail, .ts-top-anchor'
+
+/** Allows only app-quit (`Meta+Q`) and keyboard activation on overlay chrome controls while AI mode is active. */
+export function shouldAllowKeyInAiLockedView (
+    target: { closest?: (selector: string) => unknown } | null | undefined,
+    key: string,
+    modifiers: KeyModifierState,
+): boolean {
+    if (modifiers.metaKey && !modifiers.ctrlKey && !modifiers.altKey && key.toLowerCase() === 'q') {
+        return true
+    }
+    if (modifiers.ctrlKey || modifiers.metaKey || modifiers.altKey) {
+        return false
+    }
+    if (key !== 'Tab' && key !== 'Enter' && key !== ' ') {
+        return false
+    }
+    return Boolean(target && typeof target.closest === 'function' && target.closest(AI_LOCK_ALLOWED_CONTROL_SELECTOR))
+}

@@ -77,7 +77,7 @@ export const EN_MESSAGES = {
     'home.localShell': 'Local shell',
     'home.delegatedBanner': 'Manual input required: {reason}',
     'home.delegatedFallback': 'Open a terminal or return control to the agent.',
-    'home.emptyAgentNotice': 'This agent space has no open tabs. MCP tools can open one, or launch a profile below.',
+    'home.emptyAgentNotice': 'This agent space has no open tabs. Waiting for the agent, or click Take control to open one manually.',
     'home.activeAgents': 'Active Agent Spaces ({count})',
 
     // Overview
@@ -120,7 +120,7 @@ export const EN_MESSAGES = {
     'agent.delegatedHint': 'Finish manual input and return control to the agent.',
     'agent.pausedHint': 'Agent commands are paused while you hold control',
     'agent.runningHint': 'Running command',
-    'agent.takeoverHint': 'Typing directly switches control to you automatically',
+    'agent.takeoverHint': 'Click Take control to interact with this terminal',
     'agent.spaceApprovalApprove': 'This space: Approval',
     'agent.spaceApprovalAuto': 'This space: Auto',
     'agent.spaceApprovalTitle': 'Toggle approval mode for this space',

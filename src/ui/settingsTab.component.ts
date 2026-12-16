@@ -352,26 +352,6 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         (change)="save(false)"
                     />
                 </div>
-
-                <div class="ts-spec-row">
-                    <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.autoTakeover') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.autoTakeoverDesc') }}</div>
-                    </div>
-                    <label class="ts-switch">
-                        <input
-                            type="checkbox"
-                            role="switch"
-                            class="ts-switch-input"
-                            [attr.aria-label]="t('settings.autoTakeover')"
-                            [(ngModel)]="cfg.autoTakeoverOnUserInput"
-                            (ngModelChange)="save(false)"
-                        />
-                        <span class="ts-switch-track" aria-hidden="true">
-                            <span class="ts-switch-thumb"></span>
-                        </span>
-                    </label>
-                </div>
             </section>
 
             <section class="ts-section">

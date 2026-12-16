@@ -2,12 +2,18 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
     bindPaneOwnership,
+    GuardableTerminalLike,
+    guardTerminalUserControl,
+    guardTopTabUserClose,
+    isSpaceAiControlled,
     isTerminalSessionClosed,
     observeSplitTabPanes,
     PaneOwnershipEntry,
     parseQuickConnectQuery,
     QuickConnectProviderLike,
     resolveQuickConnectFromProviders,
+    shouldAllowKeyInAiLockedView,
+    syncTerminalReadOnlyLock,
     TerminalSessionLike,
     TrackableTerminalLike,
     trackTerminalSessionClose,
@@ -364,4 +370,112 @@ test('bindPaneOwnership and observeSplitTabPanes re-bind cleanly when a pane mig
     }
     assert.equal(owners.has(pane1), false)
     assert.equal(sessionClosed$.subscriberCount, 0)
+})
+
+test('AI mode terminal lock blocks user input, paste, close, and hotkeys until explicit user takeover', async () => {
+    assert.equal(isSpaceAiControlled({ kind: 'agent', ownership: 'agent' }), true)
+    assert.equal(isSpaceAiControlled({ kind: 'agent', ownership: 'user' }), false)
+    assert.equal(isSpaceAiControlled({ kind: 'agent', ownership: 'agentDelegatedToUser' }), false)
+    assert.equal(isSpaceAiControlled({ kind: 'user', ownership: 'user' }), false)
+
+    let ownership: 'agent' | 'user' | 'agentDelegatedToUser' = 'agent'
+    let agentDepth = 0
+    const receivedInputs: string[] = []
+    let pasteCalls = 0
+    let xtermBlurs = 0
+    let textareaBlurs = 0
+
+    const term: GuardableTerminalLike = {
+        hasFocus: true,
+        frontend: {
+            xterm: {
+                options: { disableStdin: false },
+                textarea: { readOnly: false, tabIndex: 0, blur: () => { textareaBlurs++ } },
+                blur: () => { xtermBlurs++ },
+            },
+        },
+        sendInput (data: string | Buffer) {
+            receivedInputs.push(typeof data === 'string' ? data : data.toString('utf8'))
+        },
+        async paste () {
+            pasteCalls++
+            this.sendInput('clipboard-text')
+        },
+    }
+
+    const topTab = {
+        canClose: async () => true,
+    }
+
+    const isLocked = () => isSpaceAiControlled({ kind: 'agent', ownership })
+    const disposeTerm = guardTerminalUserControl(term, isLocked, () => agentDepth > 0)
+    const disposeClose = guardTopTabUserClose(topTab, isLocked)
+
+    // 1) Initial AI-owned state locks stdin, blurs terminal, and blocks user sendInput / paste / tab close.
+    assert.equal(term.frontend?.xterm?.options?.disableStdin, true)
+    assert.equal(term.frontend?.xterm?.textarea?.readOnly, true)
+    assert.equal(term.frontend?.xterm?.textarea?.tabIndex, -1)
+    assert.equal(term.hasFocus, false)
+    assert.equal(xtermBlurs, 1)
+    assert.equal(textareaBlurs, 1)
+
+    term.sendInput('ls -la\r')
+    term.sendInput('\x03')
+    await term.paste?.()
+    assert.deepEqual(receivedInputs, [])
+    assert.equal(pasteCalls, 0)
+    assert.equal(await topTab.canClose(), false)
+
+    // 2) Programmatic AI MCP writes bypass the user lock cleanly while user writes remain blocked.
+    agentDepth++
+    try {
+        term.sendInput('echo from-agent\r')
+    } finally {
+        agentDepth--
+    }
+    assert.deepEqual(receivedInputs, ['echo from-agent\r'])
+
+    // 3) Clicking "직접 제어" (ownership -> 'user') unlocks full user input, paste, and tab close.
+    ownership = 'user'
+    syncTerminalReadOnlyLock(term, isLocked())
+    assert.equal(term.frontend?.xterm?.options?.disableStdin, false)
+    assert.equal(term.frontend?.xterm?.textarea?.readOnly, false)
+    assert.equal(term.frontend?.xterm?.textarea?.tabIndex, 0)
+
+    term.sendInput('whoami\r')
+    await term.paste?.()
+    assert.deepEqual(receivedInputs, ['echo from-agent\r', 'whoami\r', 'clipboard-text'])
+    assert.equal(pasteCalls, 1)
+    assert.equal(await topTab.canClose(), true)
+
+    // 4) Returning control to AI ("에이전트에게 돌려주기", ownership -> 'agent') re-locks immediately.
+    term.hasFocus = true
+    ownership = 'agent'
+    syncTerminalReadOnlyLock(term, isLocked())
+    assert.equal(term.frontend?.xterm?.options?.disableStdin, true)
+    assert.equal(term.hasFocus, false)
+    term.sendInput('blocked-again\r')
+    assert.deepEqual(receivedInputs, ['echo from-agent\r', 'whoami\r', 'clipboard-text'])
+    assert.equal(await topTab.canClose(), false)
+
+    // 5) Window capture key policy blocks terminal typing & shortcuts while keeping overlay chrome buttons keyboard-accessible.
+    const terminalTarget = { closest: () => null }
+    const barButtonTarget = { closest: (sel: string) => (sel.includes('.ts-agent-bar') ? {} : null) }
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'a', {}), false)
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'Enter', {}), false)
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'c', { ctrlKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'v', { metaKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'w', { metaKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(barButtonTarget, 'Enter', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(barButtonTarget, ' ', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(barButtonTarget, 'Tab', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'q', { metaKey: true }), true)
+
+    // 6) Disposal restores original terminal and tab methods cleanly.
+    disposeTerm()
+    disposeClose()
+    assert.equal(term.frontend?.xterm?.options?.disableStdin, false)
+    term.sendInput('after-dispose\r')
+    assert.equal(receivedInputs[receivedInputs.length - 1], 'after-dispose\r')
+    assert.equal(await topTab.canClose(), true)
 })

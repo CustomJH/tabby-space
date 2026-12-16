@@ -225,6 +225,8 @@ test('TABBY_SPACE_CSS keeps aurora frame centered under reduced motion, honors b
     assert.doesNotMatch(TABBY_SPACE_CSS, /border-right:\s*[23](?:\.5)?px/)
     assert.doesNotMatch(TABBY_SPACE_CSS, /\bdashed\b/)
     assert.doesNotMatch(TABBY_SPACE_CSS, /transform:\s*scale\(1\.0/)
+    assert.match(TABBY_SPACE_CSS, /\.ts-agent-shield\s*\{[^}]*pointer-events:\s*auto;/)
+    assert.match(TABBY_SPACE_CSS, /tab-header\.tabby-space-ai-locked\s*\{[^}]*pointer-events:\s*none\s*!important;/)
     assert.match(TABBY_SPACE_CSS, /body\.no-animations\s+\.ts-agent-aurora\s+\*/)
     assert.match(TABBY_SPACE_CSS, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
 })
