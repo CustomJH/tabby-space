@@ -445,6 +445,7 @@ function buildPaletteTokens (core: DerivedPaletteCore): Record<string, string> {
         '--ts-ink-secondary': toHex(core.inkSecondary),
         '--ts-ink-muted': toHex(core.inkMuted),
         '--ts-state-run': toHex(stateRun),
+        '--ts-busy-blue': isDark ? '#38BDF8' : toHex(ensureContrast({ r: 37, g: 99, b: 235 }, core.canvas, 3.8)),
         '--ts-state-wait': toHex(stateWait),
         '--ts-state-ok': toHex(core.stateOk),
         '--ts-state-err': toHex(stateErr),

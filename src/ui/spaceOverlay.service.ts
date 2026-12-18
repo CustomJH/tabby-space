@@ -20,6 +20,12 @@ import {
     pickContrastCheckColor,
     TABBY_SPACE_THEME_STYLE_ID,
 } from './themeSync'
+import {
+    AuroraColorScheme,
+    AuroraVisualMode,
+    AuroraWebglController,
+    resolveAuroraColorScheme,
+} from './auroraShader'
 
 interface ApprovalNodeRefs {
     card: HTMLDivElement
@@ -28,9 +34,28 @@ interface ApprovalNodeRefs {
     localeKey: string
 }
 
+interface RailButtonRefs {
+    btn: HTMLButtonElement
+    head: HTMLSpanElement
+    dot: HTMLSpanElement
+    code: HTMLSpanElement
+    count: HTMLSpanElement
+}
+
+interface RailDomRefs {
+    userGroup: HTMLDivElement
+    addBtn: HTMLButtonElement
+    divider: HTMLDivElement
+    agentGroup: HTMLDivElement
+    spacer: HTMLDivElement
+    mcpBadge: HTMLDivElement
+    mcpLed: HTMLSpanElement
+    mcpLabel: HTMLSpanElement
+}
+
 @Injectable({ providedIn: 'root' })
 export class SpaceOverlayService implements OnDestroy {
-    private readonly subs = new Subscription()
+    private subs = new Subscription()
     private unsubSpace: (() => void) | null = null
     private unsubApproval: (() => void) | null = null
     private unsubMcp: (() => void) | null = null
@@ -42,6 +67,8 @@ export class SpaceOverlayService implements OnDestroy {
     private shellEl: HTMLElement | null = null
     private viewportEl: HTMLElement | null = null
     private railEl: HTMLElement | null = null
+    private railDom: RailDomRefs | null = null
+    private readonly railButtons = new Map<string, RailButtonRefs>()
     private fallbackAnchorEl: HTMLElement | null = null
     private topTriggerBtn: HTMLButtonElement | null = null
     private overviewEl: HTMLElement | null = null
@@ -50,6 +77,7 @@ export class SpaceOverlayService implements OnDestroy {
     private agentBarEl: HTMLElement | null = null
     private shieldEl: HTMLDivElement | null = null
     private auroraEl: HTMLDivElement | null = null
+    private auroraController: AuroraWebglController | null = null
     private takeoverNudgeTimer: ReturnType<typeof setTimeout> | null = null
     private emptyEl: HTMLElement | null = null
     private homeController: SpaceHomeController | null = null
@@ -119,6 +147,11 @@ export class SpaceOverlayService implements OnDestroy {
         if (typeof document === 'undefined') {
             return
         }
+        if (this.subs.closed) {
+            this.subs = new Subscription()
+        }
+        this.latestSnapshot = this.bridge.spaceManager.getSnapshot()
+        this.latestMcpStatus = this.bridge.mcpServer.getStatus()
         this.injectStyles()
         this.syncThemeVariables()
 
@@ -165,6 +198,8 @@ export class SpaceOverlayService implements OnDestroy {
         }
         this.unbindAiLockWindowCapture()
         this.subs.unsubscribe()
+        this.subs = new Subscription()
+        this.overviewOpen = false
         this.unsubSpace?.()
         this.unsubApproval?.()
         this.unsubMcp?.()
@@ -182,12 +217,16 @@ export class SpaceOverlayService implements OnDestroy {
         this.homeController = null
         this.overviewController = null
         this.approvalNodes.clear()
+        this.railButtons.clear()
+        this.railDom = null
         this.fallbackAnchorEl?.remove()
         this.overviewEl?.remove()
         this.railEl?.remove()
         this.agentBarEl?.remove()
         this.shieldEl?.remove()
         this.shieldEl = null
+        this.auroraController?.dispose()
+        this.auroraController = null
         this.auroraEl?.remove()
         this.auroraEl = null
         this.emptyEl?.remove()
@@ -348,7 +387,15 @@ export class SpaceOverlayService implements OnDestroy {
         this.shieldEl = this.createAgentShieldLayer()
         viewport.appendChild(this.shieldEl)
 
-        this.auroraEl = createAgentAuroraLayer()
+        const auroraLayer = createAgentAuroraLayer()
+        this.auroraEl = auroraLayer.root
+        this.auroraController = new AuroraWebglController(auroraLayer.canvas, {
+            onSupportChange: () => {
+                if (this.mounted) {
+                    this.renderAgentSurface()
+                }
+            },
+        })
         viewport.appendChild(this.auroraEl)
 
         this.emptyEl = document.createElement('div')
@@ -517,6 +564,7 @@ export class SpaceOverlayService implements OnDestroy {
         const activeSpaceId = this.latestSnapshot.activeSpaceId
         const activeSpace = this.latestSnapshot.spaces.find(s => s.id === activeSpaceId)
         const aiLocked = isSpaceAiControlled(activeSpace)
+        const openingBgAgentTab = this.bridge.isOpeningBackgroundAgentTab?.() ?? false
         const headers = Array.from(this.shellEl.querySelectorAll('.tab-bar > .tabs > tab-header')) as HTMLElement[]
         const tabs = this.bridge.app.tabs
 
@@ -529,7 +577,7 @@ export class SpaceOverlayService implements OnDestroy {
             }
             const tabId = this.bridge.getTabId(tab)
             const record = this.bridge.spaceManager.getTab(tabId)
-            const belongsHere = !record || record.spaceId === activeSpaceId
+            const belongsHere = record ? record.spaceId === activeSpaceId : !openingBgAgentTab
             headerEl.classList.toggle('tabby-space-hidden', !belongsHere)
             headerEl.classList.toggle('tabby-space-ai-locked', belongsHere && aiLocked)
         }
@@ -545,116 +593,203 @@ export class SpaceOverlayService implements OnDestroy {
         if (!this.railEl) {
             return
         }
-        const rail = this.railEl
-        rail.replaceChildren()
-
+        const dom = this.ensureRailDom(this.railEl)
         const { activeSpaceId, spaces, tabs } = this.latestSnapshot
         const tabCounts = new Map<string, number>()
         for (const t of tabs) {
             tabCounts.set(t.spaceId, (tabCounts.get(t.spaceId) ?? 0) + 1)
         }
 
+        const liveIds = new Set(spaces.map(s => s.id))
+        for (const [id, refs] of this.railButtons.entries()) {
+            if (!liveIds.has(id)) {
+                refs.btn.remove()
+                this.railButtons.delete(id)
+            }
+        }
+
         const userSpaces = spaces.filter(s => s.kind === 'user')
         const agentSpaces = spaces.filter(s => s.kind === 'agent')
 
+        this.syncRailGroupButtons(dom.userGroup, userSpaces, activeSpaceId, tabCounts, dom.addBtn)
+        dom.addBtn.title = this.bridge.t('rail.addTitle')
+
+        const showAgents = agentSpaces.length > 0
+        dom.divider.style.display = showAgents ? 'block' : 'none'
+        dom.agentGroup.style.display = showAgents ? 'flex' : 'none'
+        if (showAgents) {
+            this.syncRailGroupButtons(dom.agentGroup, agentSpaces, activeSpaceId, tabCounts, null)
+        }
+
+        this.syncRailMcpBadge(dom)
+    }
+
+    private ensureRailDom (rail: HTMLElement): RailDomRefs {
+        if (this.railDom && this.railDom.userGroup.parentElement === rail) {
+            return this.railDom
+        }
+        rail.replaceChildren()
+        this.railButtons.clear()
+
         const userGroup = document.createElement('div')
         userGroup.className = 'ts-rail-group'
-        for (const space of userSpaces) {
-            userGroup.appendChild(this.createSpaceButton(space, activeSpaceId === space.id, tabCounts.get(space.id) ?? 0))
-        }
 
         const addBtn = document.createElement('button')
         addBtn.type = 'button'
         addBtn.className = 'ts-add-btn'
         addBtn.textContent = '+'
-        addBtn.title = this.bridge.t('rail.addTitle')
-        addBtn.addEventListener('click', () => this.handleCreateSpaceRequest())
-        userGroup.appendChild(addBtn)
-        rail.appendChild(userGroup)
-
-        if (agentSpaces.length > 0) {
-            const divider = document.createElement('div')
-            divider.className = 'ts-rail-divider'
-            rail.appendChild(divider)
-
-            const agentGroup = document.createElement('div')
-            agentGroup.className = 'ts-rail-group'
-            for (const space of agentSpaces) {
-                agentGroup.appendChild(this.createSpaceButton(space, activeSpaceId === space.id, tabCounts.get(space.id) ?? 0))
+        addBtn.addEventListener('click', ev => {
+            if (ev.detail > 0) {
+                addBtn.blur()
             }
-            rail.appendChild(agentGroup)
-        }
+            this.handleCreateSpaceRequest()
+        })
+        userGroup.appendChild(addBtn)
+
+        const divider = document.createElement('div')
+        divider.className = 'ts-rail-divider'
+
+        const agentGroup = document.createElement('div')
+        agentGroup.className = 'ts-rail-group'
 
         const spacer = document.createElement('div')
         spacer.className = 'ts-rail-spacer'
-        rail.append(spacer, this.buildRailMcpBadge())
-    }
 
-    private buildRailMcpBadge (): HTMLDivElement {
-        const t = this.bridge.t.bind(this.bridge)
         const mcpBadge = document.createElement('div')
         mcpBadge.className = 'ts-mcp-indicator'
-        if (this.latestMcpStatus.state === 'running') {
-            mcpBadge.classList.add('is-running')
-            mcpBadge.title = `${t('mcp.running')}: ${this.latestMcpStatus.mcpUrl}`
-        } else if (this.latestMcpStatus.state === 'port_in_use' || this.latestMcpStatus.state === 'error') {
-            mcpBadge.classList.add('is-error')
-            mcpBadge.title = this.latestMcpStatus.error ?? t('mcp.error')
-        } else {
-            mcpBadge.title = t('mcp.stopped')
+        const mcpLed = document.createElement('span')
+        mcpLed.className = 'ts-led'
+        const mcpLabel = document.createElement('span')
+        mcpLabel.textContent = 'MCP'
+        mcpBadge.append(mcpLed, mcpLabel)
+
+        rail.append(userGroup, divider, agentGroup, spacer, mcpBadge)
+        this.railDom = {
+            userGroup,
+            addBtn,
+            divider,
+            agentGroup,
+            spacer,
+            mcpBadge,
+            mcpLed,
+            mcpLabel,
         }
-        const led = document.createElement('span')
-        led.className = 'ts-led'
-        const label = document.createElement('span')
-        label.textContent = 'MCP'
-        mcpBadge.append(led, label)
-        return mcpBadge
+        return this.railDom
     }
 
-    private createSpaceButton (space: SpaceRecord, isActive: boolean, tabCount: number): HTMLButtonElement {
+    private syncRailGroupButtons (
+        groupEl: HTMLDivElement,
+        spaces: SpaceRecord[],
+        activeSpaceId: string,
+        tabCounts: Map<string, number>,
+        trailingNode: HTMLElement | null,
+    ): void {
+        for (let i = 0; i < spaces.length; i++) {
+            const space = spaces[i]
+            let refs = this.railButtons.get(space.id)
+            if (!refs) {
+                refs = this.createSpaceButtonRefs(space)
+                this.railButtons.set(space.id, refs)
+            }
+            this.patchSpaceButtonRefs(refs, space, activeSpaceId === space.id, tabCounts.get(space.id) ?? 0)
+            const expectedAnchor = groupEl.children[i] ?? null
+            if (expectedAnchor !== refs.btn) {
+                groupEl.insertBefore(refs.btn, trailingNode && expectedAnchor === trailingNode ? trailingNode : expectedAnchor)
+            }
+        }
+        if (trailingNode && groupEl.lastElementChild !== trailingNode) {
+            groupEl.appendChild(trailingNode)
+        }
+    }
+
+    private syncRailMcpBadge (dom: RailDomRefs): void {
         const t = this.bridge.t.bind(this.bridge)
+        const isRunning = this.latestMcpStatus.state === 'running'
+        const isError = this.latestMcpStatus.state === 'port_in_use' || this.latestMcpStatus.state === 'error'
+        dom.mcpBadge.classList.toggle('is-running', isRunning)
+        dom.mcpBadge.classList.toggle('is-error', isError)
+        if (isRunning) {
+            dom.mcpBadge.title = `${t('mcp.running')}: ${this.latestMcpStatus.mcpUrl}`
+        } else if (isError) {
+            dom.mcpBadge.title = this.latestMcpStatus.error ?? t('mcp.error')
+        } else {
+            dom.mcpBadge.title = t('mcp.stopped')
+        }
+    }
+
+    private createSpaceButtonRefs (space: SpaceRecord): RailButtonRefs {
+        const spaceId = space.id
+        const isUserSpace = space.kind === 'user'
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'ts-space-btn'
-        btn.style.setProperty('--ts-accent', space.color)
-        if (isActive) {
-            btn.classList.add('is-active')
-        }
-        if (space.kind === 'agent') {
-            if (space.ownership === 'agentDelegatedToUser') {
-                btn.classList.add('is-delegated')
-            } else if (space.activity.busy) {
-                btn.classList.add('is-agent-busy')
-            }
-        }
-
-        const statusLabel = describeSpaceRailStatus(space, t)
-        btn.title = t('rail.tabCountTitle', { name: space.name, count: tabCount, status: statusLabel })
 
         const head = document.createElement('span')
         head.className = 'ts-space-head'
         const dot = document.createElement('span')
         dot.className = 'ts-space-dot'
         const code = document.createElement('span')
-        code.textContent = space.ownership === 'agentDelegatedToUser' ? `▲ ${space.icon}` : space.icon
-        if (space.ownership === 'agentDelegatedToUser') {
-            head.appendChild(code)
-        } else {
-            head.append(dot, code)
-        }
+        head.append(dot, code)
+
         const count = document.createElement('span')
         count.className = 'ts-space-count'
-        count.textContent = String(tabCount)
         btn.append(head, count)
 
-        btn.addEventListener('click', () => this.bridge.switchToSpace(space.id))
-        if (space.kind === 'user') {
+        btn.addEventListener('click', ev => {
+            if (ev.detail > 0) {
+                btn.blur()
+            }
+            this.bridge.switchToSpace(spaceId)
+        })
+        if (isUserSpace) {
             btn.addEventListener('contextmenu', ev => {
                 ev.preventDefault()
-                this.openSpaceModal(space)
+                const live = this.latestSnapshot.spaces.find(s => s.id === spaceId)
+                if (live) {
+                    this.openSpaceModal(live)
+                }
             })
         }
-        return btn
+        return { btn, head, dot, code, count }
+    }
+
+    private patchSpaceButtonRefs (
+        refs: RailButtonRefs,
+        space: SpaceRecord,
+        isActive: boolean,
+        tabCount: number,
+    ): void {
+        const t = this.bridge.t.bind(this.bridge)
+        const isDelegated = space.kind === 'agent' && space.ownership === 'agentDelegatedToUser'
+        const isAgentBusy = space.kind === 'agent' && space.ownership === 'agent' && space.activity.busy
+
+        refs.btn.style.setProperty('--ts-accent', space.color)
+        refs.btn.classList.toggle('is-active', isActive)
+        refs.btn.classList.toggle('is-delegated', isDelegated)
+        refs.btn.classList.toggle('is-agent-busy', isAgentBusy)
+
+        const statusLabel = describeSpaceRailStatus(space, t)
+        const nextTitle = t('rail.tabCountTitle', { name: space.name, count: tabCount, status: statusLabel })
+        if (refs.btn.title !== nextTitle) {
+            refs.btn.title = nextTitle
+        }
+
+        const nextCode = isDelegated ? `▲ ${space.icon}` : space.icon
+        if (refs.code.textContent !== nextCode) {
+            refs.code.textContent = nextCode
+        }
+        if (isDelegated) {
+            if (refs.dot.parentElement === refs.head) {
+                refs.dot.remove()
+            }
+        } else if (refs.dot.parentElement !== refs.head) {
+            refs.head.insertBefore(refs.dot, refs.code)
+        }
+
+        const nextSubLabel = isAgentBusy ? t('rail.busyShort') : String(tabCount)
+        if (refs.count.textContent !== nextSubLabel) {
+            refs.count.textContent = nextSubLabel
+        }
     }
 
     private renderAgentSurface (): void {
@@ -768,14 +903,28 @@ export class SpaceOverlayService implements OnDestroy {
             return
         }
         if (!active || active.kind !== 'agent' || active.ownership === 'user') {
+            this.auroraController?.sync({ active: false, mode: 'standby', scheme: 'dark' })
             this.auroraEl.style.display = 'none'
             this.auroraEl.className = 'ts-agent-aurora'
             return
         }
+        const tabTokens = this.bridge.getActiveAuroraTokens?.() ?? null
+        const palette = this.bridge.getActiveThemePalette?.() ?? null
+        const hasActiveSpaceTabs = this.latestSnapshot.tabs.some(tab => tab.spaceId === active.id)
+        const scheme = resolveAuroraColorScheme({
+            palette,
+            tabAuroraTokens: tabTokens,
+            hasActiveSpaceTabs,
+            fallbackScheme: typeof document !== 'undefined' && document.body?.classList.contains('theme-light') ? 'light' : 'dark',
+        })
+        const mode = resolveAgentAuroraMode(active)
+        const webglSupported = this.auroraController?.isSupported() ?? false
+
         this.auroraEl.style.display = 'block'
         this.auroraEl.style.setProperty('--ts-accent', active.color)
-        applyAuroraInlineTokens(this.auroraEl, this.bridge.getActiveAuroraTokens?.() ?? null)
-        this.auroraEl.className = resolveAgentAuroraClass(active)
+        applyAuroraInlineTokens(this.auroraEl, hasActiveSpaceTabs ? tabTokens : null)
+        this.auroraEl.className = resolveAgentAuroraClass(active, scheme, webglSupported)
+        this.auroraController?.sync({ active: true, mode, scheme })
     }
 
     private buildAgentBarLeft (active: SpaceRecord): HTMLDivElement {
@@ -1255,32 +1404,31 @@ function applyAuroraInlineTokens (el: HTMLElement, tokens: Record<string, string
     }
 }
 
-function createAgentAuroraLayer (): HTMLDivElement {
+function createAgentAuroraLayer (): { root: HTMLDivElement, canvas: HTMLCanvasElement } {
     const root = document.createElement('div')
     root.className = 'ts-agent-aurora'
     root.setAttribute('aria-hidden', 'true')
     root.style.display = 'none'
 
-    const topVeil = document.createElement('div')
-    topVeil.className = 'ts-aurora-veil ts-aurora-veil-top'
+    const canvas = document.createElement('canvas')
+    canvas.className = 'ts-aurora-canvas'
+    canvas.setAttribute('aria-hidden', 'true')
 
-    const farBloom = document.createElement('div')
-    farBloom.className = 'ts-aurora-veil ts-aurora-bloom-far'
-    const farRing = document.createElement('div')
-    farRing.className = 'ts-aurora-ring'
-    farBloom.appendChild(farRing)
+    const meshFallback = document.createElement('div')
+    meshFallback.className = 'ts-aurora-veil ts-aurora-mesh-fallback'
 
-    const nearBloom = document.createElement('div')
-    nearBloom.className = 'ts-aurora-veil ts-aurora-bloom-near'
-    const nearRing = document.createElement('div')
-    nearRing.className = 'ts-aurora-ring'
-    nearBloom.appendChild(nearRing)
+    root.append(canvas, meshFallback)
+    return { root, canvas }
+}
 
-    const frame = document.createElement('div')
-    frame.className = 'ts-aurora-frame'
-
-    root.append(topVeil, farBloom, nearBloom, frame)
-    return root
+function resolveAgentAuroraMode (active: SpaceRecord): AuroraVisualMode {
+    if (active.ownership === 'agentDelegatedToUser') {
+        return 'delegated'
+    }
+    if (active.activity.busy) {
+        return 'busy'
+    }
+    return 'standby'
 }
 
 function resolveAgentBarClass (active: SpaceRecord): string {
@@ -1296,14 +1444,24 @@ function resolveAgentBarClass (active: SpaceRecord): string {
     return 'ts-agent-bar is-standby'
 }
 
-function resolveAgentAuroraClass (active: SpaceRecord): string {
+function resolveAgentAuroraClass (
+    active: SpaceRecord,
+    scheme: AuroraColorScheme = 'dark',
+    webglSupported = false,
+): string {
+    const classes = ['ts-agent-aurora']
     if (active.ownership === 'agentDelegatedToUser') {
-        return 'ts-agent-aurora is-delegated'
+        classes.push('is-delegated')
+    } else if (active.activity.busy) {
+        classes.push('is-busy')
+    } else {
+        classes.push('is-standby')
     }
-    if (active.activity.busy) {
-        return 'ts-agent-aurora is-busy'
+    if (scheme === 'light') {
+        classes.push('is-light')
     }
-    return 'ts-agent-aurora is-standby'
+    classes.push(webglSupported ? 'is-webgl-ready' : 'is-webgl-fallback')
+    return classes.join(' ')
 }
 
 function describeAgentBarState (active: SpaceRecord, t: TranslateFn): string {

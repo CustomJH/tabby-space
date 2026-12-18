@@ -7,6 +7,7 @@ import {
     installMcpClient,
     McpClientId,
     McpClientStatus,
+    removeLegacyMcpConflicts,
     uninstallMcpClient,
 } from '../mcp/clientInstaller'
 import { McpServerStatus } from '../mcp/httpServer'
@@ -208,6 +209,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                 </div>
 
                 <div class="ts-spec-desc ts-sec4-desc">{{ t('settings.sec4Desc') }}</div>
+                <div *ngIf="legacyPluginInstalled" class="ts-warn-bar">{{ t('settings.legacyPluginConflictWarn') }}</div>
 
                 <div class="ts-client-table">
                     <div *ngFor="let client of mcpClients" class="ts-client-row">
@@ -222,9 +224,20 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                                 </span>
                             </div>
                             <div class="ts-client-path ts-mono">{{ client.displayPath }}</div>
+                            <div *ngIf="client.legacyConflicts.length > 0" class="ts-client-warn">
+                                {{ t('settings.clientLegacyConflict', { names: client.legacyConflicts.join(', ') }) }}
+                            </div>
                             <div *ngIf="client.error" class="ts-client-err">{{ client.error }}</div>
                         </div>
                         <div class="ts-inline-actions">
+                            <button
+                                *ngIf="client.legacyConflicts.length > 0"
+                                type="button"
+                                class="ts-s-btn ts-s-btn-warn"
+                                (click)="cleanLegacyConflict(client)"
+                            >
+                                {{ t('settings.clientCleanConflictBtn') }}
+                            </button>
                             <button
                                 *ngIf="client.state !== 'installed'"
                                 type="button"
@@ -700,6 +713,16 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             color: var(--ts-state-err, #FF827B);
             font-size: 12px;
         }
+        .ts-warn-bar {
+            margin: 4px 0 6px;
+            padding: 8px 10px;
+            border-radius: 5px;
+            border: 1px solid color-mix(in srgb, var(--ts-state-wait, #F4BA59) 58%, var(--ts-rule, #2C3741));
+            background-color: var(--ts-btn-warn-bg, #2A2112);
+            color: var(--ts-state-wait, #F4BA59);
+            font-size: 12px;
+            line-height: 1.45;
+        }
         .ts-endpoint-card {
             margin-top: 10px;
             padding: 11px 14px;
@@ -1017,6 +1040,15 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             background-color: var(--ts-btn-danger-hover, #381C1E);
             border-color: var(--ts-state-err, #FF827B);
         }
+        .ts-s-btn-warn {
+            background-color: var(--ts-btn-warn-bg, #2A2112);
+            border-color: color-mix(in srgb, var(--ts-state-wait, #F4BA59) 72%, var(--ts-rule, #2C3741));
+            color: var(--ts-state-wait, #F4BA59);
+        }
+        .ts-s-btn-warn:hover {
+            background-color: var(--ts-btn-warn-hover, #362A16);
+            border-color: var(--ts-state-wait, #F4BA59);
+        }
         .ts-s-btn:disabled {
             opacity: 0.45;
             cursor: default;
@@ -1086,6 +1118,10 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         .ts-client-err {
             font-size: 11.5px;
             color: var(--ts-state-err, #FF827B);
+        }
+        .ts-client-warn {
+            font-size: 11.5px;
+            color: var(--ts-state-wait, #F4BA59);
         }
         .ts-manual-wrap {
             margin-top: 12px;
@@ -1226,6 +1262,7 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     customLocaleDraft = ''
     customLocaleError: string | null = null
     mcpClients: McpClientStatus[] = []
+    legacyPluginInstalled = false
     manualSnippetsOpen = false
 
     private readonly subs = new Subscription()
@@ -1422,6 +1459,7 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
 
     refreshMcpClients (): void {
         this.mcpClients = this.bridge.inspectAiClients()
+        this.legacyPluginInstalled = this.bridge.inspectLegacyPluginConflict().installed
     }
 
     clientStateLabel (client: McpClientStatus): string {
@@ -1448,6 +1486,24 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
             uninstallMcpClient(client.id, { port: this.cfg.mcpPort, authToken: this.cfg.mcpAuthToken })
             this.refreshMcpClients()
             this.notifications.notice(this.t('settings.clientRemovedNotice', { name: client.name }))
+        } catch (err) {
+            this.notifications.error(this.t('settings.clientInstallFailed', {
+                name: client.name,
+                error: (err as Error).message,
+            }))
+        }
+    }
+
+    cleanLegacyConflict (client: McpClientStatus): void {
+        try {
+            const res = removeLegacyMcpConflicts(client.id, { port: this.cfg.mcpPort, authToken: this.cfg.mcpAuthToken })
+            this.refreshMcpClients()
+            if (res.removed.length > 0) {
+                this.notifications.notice(this.t('settings.clientConflictCleanedNotice', {
+                    name: client.name,
+                    count: res.removed.length,
+                }))
+            }
         } catch (err) {
             this.notifications.error(this.t('settings.clientInstallFailed', {
                 name: client.name,

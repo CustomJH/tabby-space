@@ -248,7 +248,7 @@ export interface McpRequestContext {
 export class McpProtocolHandler {
     private readonly serverInfo = {
         name: 'tabby-space',
-        version: '0.3.2',
+        version: '0.3.3',
     }
     private toolMode: McpToolMode
 
@@ -335,11 +335,13 @@ export class McpProtocolHandler {
                     ? [
                         'tabby-space isolates AI terminal work into dedicated Agent Spaces separate from user spaces.',
                         'Call the single `tabby_space` adapter tool with `{ action, params }` (workflow: space_create -> tab_open or quick_connect -> exec_command / tab_split / sftp_* -> space_finish).',
+                        'Never call tab_adopt unless the user explicitly asked to share an open tab, and never call space_select or tab_select(focusWindow=true) unless the user asked to switch their visible Tabby window.',
                         'Call `{ action: "help", params: { action?: "<name>", category?: "space"|"profile"|"tab"|"terminal"|"sftp" } }` for full parameter schemas.',
                     ].join(' ')
                     : [
                         'tabby-space isolates AI terminal work into dedicated Agent Spaces separate from user spaces.',
-                        'Workflow: call space_create -> tab_open or quick_connect (or tab_adopt with user consent) -> exec_command / tab_split / sftp_* -> space_finish.',
+                        'Workflow: call space_create -> tab_open or quick_connect -> exec_command / tab_split / sftp_* -> space_finish.',
+                        'Never call tab_adopt unless the user explicitly asked to share an open tab, and never call space_select or tab_select(focusWindow=true) unless the user asked to switch their visible Tabby window.',
                         'Use command_status and command_abort to monitor or stop commands, session_reconnect for dropped SSH tabs, ssh_keyboard_interactive for MFA prompts, and space_hand_off / space_take_over for manual user steps.',
                     ].join(' ')
                 return {

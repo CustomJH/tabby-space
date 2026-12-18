@@ -130,6 +130,7 @@ export const KO_MESSAGES: MessageCatalog = {
     'rail.delegatedTooltip': '수동 입력 대기 ({reason})',
     'rail.manualAction': '수동 조작',
     'rail.tabCountTitle': '{name} ({count}개 탭) · {status}',
+    'rail.busyShort': '동작중',
     'rail.addTitle': '사용자 스페이스 추가',
 
     // Approval Panel
@@ -252,6 +253,10 @@ export const KO_MESSAGES: MessageCatalog = {
     'settings.clientInstallBtn': '설치',
     'settings.clientUpdateBtn': '업데이트',
     'settings.clientRemoveBtn': '제거',
+    'settings.clientCleanConflictBtn': '충돌 정리',
+    'settings.clientLegacyConflict': '다른 Tabby MCP 항목({names})이 발견되었어요. 함께 등록되어 있으면 별도 스페이스 없이 사용자 탭을 직접 제어할 수 있어요',
+    'settings.clientConflictCleanedNotice': '{name}에서 다른 Tabby MCP 항목 {count}개를 정리했어요.',
+    'settings.legacyPluginConflictWarn': '다른 Tabby MCP 플러그인(tabby-mcp-server)이 함께 감지되었어요. 별도 스페이스 없이 사용자 탭을 직접 제어할 수 있으니 설정 → 플러그인에서 비활성화하거나 제거해 주세요.',
     'settings.clientInstalledNotice': '{name}에 tabby-space를 등록했어요. 해당 클라이언트를 다시 열면 도구가 활성화됩니다.',
     'settings.clientRemovedNotice': '{name}에서 tabby-space 등록을 제거했어요.',
     'settings.clientInstallAllNotice': '감지된 클라이언트 {count}곳에 tabby-space를 등록했어요.',

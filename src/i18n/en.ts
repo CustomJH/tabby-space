@@ -128,6 +128,7 @@ export const EN_MESSAGES = {
     'rail.delegatedTooltip': 'Waiting for input ({reason})',
     'rail.manualAction': 'manual action',
     'rail.tabCountTitle': '{name} ({count} tabs) · {status}',
+    'rail.busyShort': 'RUN',
     'rail.addTitle': 'Create user space',
 
     // Approval Panel
@@ -250,6 +251,10 @@ export const EN_MESSAGES = {
     'settings.clientInstallBtn': 'Install',
     'settings.clientUpdateBtn': 'Update',
     'settings.clientRemoveBtn': 'Remove',
+    'settings.clientCleanConflictBtn': 'Clean conflict',
+    'settings.clientLegacyConflict': 'Another Tabby MCP entry ({names}) was detected and may control user tabs directly without space isolation',
+    'settings.clientConflictCleanedNotice': 'Removed {count} conflicting Tabby MCP entry(s) from {name}.',
+    'settings.legacyPluginConflictWarn': 'Another Tabby MCP plugin (tabby-mcp-server) was detected in Tabby. It can control user tabs directly without space isolation, so disable or remove it in Settings -> Plugins.',
     'settings.clientInstalledNotice': 'Registered tabby-space in {name}. Restart that client to load tools.',
     'settings.clientRemovedNotice': 'Removed tabby-space from {name}.',
     'settings.clientInstallAllNotice': 'Registered tabby-space in {count} client(s).',

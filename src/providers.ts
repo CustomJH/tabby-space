@@ -68,7 +68,7 @@ export class TabbySpaceContextMenuProvider extends TabContextMenuItemProvider {
             .map(space => ({
                 label: space.kind === 'agent' ? `[Agent] ${space.name}` : space.name,
                 click: () => {
-                    this.bridge.spaceManager.moveTabToSpace(tabId, space.id)
+                    this.bridge.moveTabToSpaceFromUi(tabId, space.id)
                 },
             }))
 

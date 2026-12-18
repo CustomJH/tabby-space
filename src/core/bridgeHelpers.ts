@@ -1,3 +1,5 @@
+import { ApprovalMode, SpaceKind, SpaceOwnership, TabOrigin } from '../types'
+
 export interface SubscribableLike<T = unknown> {
     subscribe (observer: (value: T) => void): { unsubscribe (): void }
 }
@@ -430,4 +432,123 @@ export function shouldAllowKeyInAiLockedView (
         return false
     }
     return Boolean(target && typeof target.closest === 'function' && target.closest(AI_LOCK_ALLOWED_CONTROL_SELECTOR))
+}
+
+/**
+ * Prevents MCP agents from downgrading a global or per-space `approve` policy to `auto` via `space_create`.
+ */
+export function resolveAgentRequestedApprovalOverride (
+    globalMode: ApprovalMode,
+    requestedMode: ApprovalMode | null | undefined,
+    existingOverride: ApprovalMode | null = null,
+): ApprovalMode | null {
+    if (!requestedMode) {
+        return null
+    }
+    const currentEffective: ApprovalMode = existingOverride ?? globalMode
+    if (currentEffective === 'approve' && requestedMode === 'auto') {
+        return null
+    }
+    return requestedMode
+}
+
+export type MandatoryApprovalContext =
+    | {
+        action: 'tab_adopt'
+        tabOrigin: TabOrigin
+        sourceSpaceKind?: SpaceKind
+        sourceSpaceOwnership?: SpaceOwnership
+    }
+    | { action: 'space_take_over', spaceOwnership: SpaceOwnership }
+    | { action: 'space_select', activeSpaceId: string, targetSpaceId: string }
+    | { action: 'tab_select', focusWindow: boolean, activeSpaceId: string, targetSpaceId: string }
+
+/**
+ * Operations that seize a user-owned tab, reclaim a user-controlled space, or switch the user's visible space
+ * always require explicit Tabby approval regardless of `auto` approval mode.
+ */
+export function requiresMandatoryUserApproval (ctx: MandatoryApprovalContext): boolean {
+    switch (ctx.action) {
+        case 'tab_adopt':
+            return ctx.tabOrigin === 'user'
+                || ctx.sourceSpaceKind === 'user'
+                || ctx.sourceSpaceOwnership === 'user'
+                || ctx.sourceSpaceOwnership === 'agentDelegatedToUser'
+        case 'space_take_over':
+            return ctx.spaceOwnership === 'user'
+        case 'space_select':
+            return ctx.activeSpaceId !== ctx.targetSpaceId
+        case 'tab_select':
+            return ctx.focusWindow && ctx.activeSpaceId !== ctx.targetSpaceId
+    }
+}
+
+export interface OrderedSpaceTabEntry {
+    tabId: string
+    spaceId: string
+}
+
+export interface SpaceBoundTabSelectionInput {
+    activeSpaceId: string
+    activeSpaceLastTabId: string | null
+    previousTabIdInActiveSpace: string | null
+    candidateTabId: string | null
+    orderedTabs: ReadonlyArray<OrderedSpaceTabEntry>
+    allowCycle?: boolean
+}
+
+export interface SpaceBoundTabSelectionResult {
+    keepSpaceId: string
+    redirectToTabId: string | null
+}
+
+/**
+ * Keeps Tabby's global `app.tabs` selection confined to `activeSpaceId` when tabs close, cycle (`Ctrl+Tab`),
+ * get adopted into an Agent Space, or restore after background tab creation.
+ */
+export function resolveSpaceBoundTabSelection (
+    input: SpaceBoundTabSelectionInput,
+): SpaceBoundTabSelectionResult {
+    const {
+        activeSpaceId,
+        activeSpaceLastTabId,
+        previousTabIdInActiveSpace,
+        candidateTabId,
+        orderedTabs,
+        allowCycle = true,
+    } = input
+
+    const tabsInActive = orderedTabs.filter(t => t.spaceId === activeSpaceId)
+    if (tabsInActive.length === 0) {
+        return { keepSpaceId: activeSpaceId, redirectToTabId: null }
+    }
+    if (candidateTabId !== null && tabsInActive.some(t => t.tabId === candidateTabId)) {
+        return { keepSpaceId: activeSpaceId, redirectToTabId: null }
+    }
+
+    if (
+        allowCycle
+        && previousTabIdInActiveSpace !== null
+        && candidateTabId !== null
+        && tabsInActive.some(t => t.tabId === previousTabIdInActiveSpace)
+    ) {
+        const prevIdx = orderedTabs.findIndex(t => t.tabId === previousTabIdInActiveSpace)
+        const candIdx = orderedTabs.findIndex(t => t.tabId === candidateTabId)
+        if (prevIdx >= 0 && candIdx >= 0 && orderedTabs.length > 1) {
+            const isBackward = candIdx === prevIdx - 1 || (prevIdx === 0 && candIdx === orderedTabs.length - 1)
+            const step = isBackward ? -1 : 1
+            const len = orderedTabs.length
+            for (let offset = 0; offset < len; offset++) {
+                const idx = (candIdx + offset * step + len * 2) % len
+                if (orderedTabs[idx].spaceId === activeSpaceId) {
+                    return { keepSpaceId: activeSpaceId, redirectToTabId: orderedTabs[idx].tabId }
+                }
+            }
+        }
+    }
+
+    const fallback = (activeSpaceLastTabId && tabsInActive.some(t => t.tabId === activeSpaceLastTabId))
+        ? activeSpaceLastTabId
+        : tabsInActive[tabsInActive.length - 1].tabId
+    return { keepSpaceId: activeSpaceId, redirectToTabId: fallback }
 }

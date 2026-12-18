@@ -4,10 +4,12 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import test from 'node:test'
 import {
+    inspectLegacyTabbyMcpPlugin,
     inspectMcpClients,
     installAllDetectedMcpClients,
     installMcpClient,
     McpClientId,
+    removeLegacyMcpConflicts,
     uninstallMcpClient,
 } from '../src/mcp/clientInstaller'
 
@@ -161,4 +163,84 @@ test('installAllDetectedMcpClients targets only detected clients and fails close
     assert.deepEqual(forcedResync.installed.sort(), ['agy', 'claude-code', 'cursor'])
     assert.equal(forcedResync.failed.length, 1)
     assert.equal(forcedResync.failed[0].id, 'windsurf')
+})
+
+test('detects legacy tabby-mcp (:5555) client entries and co-installed tabby-mcp-server plugin, and removes conflicts only on explicit call', (t) => {
+    const { homeDir, env } = createTempEnv(t)
+
+    // Populate Claude JSON and Codex TOML with legacy tabby-mcp (:5555) entries alongside unrelated servers.
+    fs.writeFileSync(path.join(homeDir, '.claude.json'), JSON.stringify({
+        mcpServers: {
+            'tabby-mcp': { type: 'http', url: 'http://localhost:5555/mcp' },
+            'custom-5555': { type: 'http', url: 'http://127.0.0.1:5555/sse' },
+            'unrelated': { type: 'http', url: 'http://127.0.0.1:9100/mcp' },
+        },
+    }, null, 2))
+
+    fs.mkdirSync(path.join(homeDir, '.codex'), { recursive: true })
+    fs.writeFileSync(path.join(homeDir, '.codex', 'config.toml'), [
+        '# keep comment',
+        '[mcp_servers.foo]',
+        'url = "http://127.0.0.1:9000/mcp"',
+        '',
+        '[mcp_servers."foo.tabby"]',
+        'url = "http://127.0.0.1:5555/mcp"',
+        '',
+        '[mcp_servers.singleq]',
+        "url = 'http://127.0.0.1:5555/mcp'",
+        '',
+        '[mcp_servers.tabby]',
+        'url = "http://127.0.0.1:5555/mcp"',
+        '',
+        '[mcp_servers.tabby.http_headers]',
+        'Authorization = "Bearer old"',
+        '',
+        '[[mcp_servers.tabby.tools]]',
+        'name = "exec_command"',
+        '',
+        '[mcp_servers.keep_me]',
+        'url = "http://127.0.0.1:7777/mcp" # migrated from "http://127.0.0.1:5555/mcp"',
+        '',
+    ].join('\n'))
+
+    const target = { port: 14232 }
+    installMcpClient('claude-code', target, env)
+    installMcpClient('codex', target, env)
+
+    // Non-destructive install preserves legacy entries but reports them in legacyConflicts.
+    const statuses = inspectMcpClients(target, env)
+    const claudeStatus = statuses.find(s => s.id === 'claude-code')!
+    const codexStatus = statuses.find(s => s.id === 'codex')!
+    assert.deepEqual(claudeStatus.legacyConflicts, ['tabby-mcp', 'custom-5555'])
+    assert.deepEqual(codexStatus.legacyConflicts, ['foo.tabby', 'singleq', 'tabby'])
+
+    // Explicit cleanup removes only conflicting legacy entries while keeping tabby-space and unrelated servers.
+    const cleanedClaude = removeLegacyMcpConflicts('claude-code', target, env)
+    assert.deepEqual(cleanedClaude.removed, ['tabby-mcp', 'custom-5555'])
+    assert.deepEqual(cleanedClaude.status.legacyConflicts, [])
+    const claudeAfter = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude.json'), 'utf8'))
+    assert.deepEqual(Object.keys(claudeAfter.mcpServers).sort(), ['tabby-space', 'unrelated'])
+
+    const cleanedCodex = removeLegacyMcpConflicts('codex', target, env)
+    assert.deepEqual(cleanedCodex.removed, ['foo.tabby', 'singleq', 'tabby'])
+    assert.deepEqual(cleanedCodex.status.legacyConflicts, [])
+    const codexAfter = fs.readFileSync(path.join(homeDir, '.codex', 'config.toml'), 'utf8')
+    assert.doesNotMatch(codexAfter, /\[mcp_servers\.tabby\]/)
+    assert.doesNotMatch(codexAfter, /\[mcp_servers\.tabby\.http_headers\]/)
+    assert.doesNotMatch(codexAfter, /\[\[mcp_servers\.tabby\.tools\]\]/)
+    assert.doesNotMatch(codexAfter, /foo\.tabby/)
+    assert.doesNotMatch(codexAfter, /singleq/)
+    assert.match(codexAfter, /# keep comment/)
+    assert.match(codexAfter, /\[mcp_servers\.foo\]/)
+    assert.match(codexAfter, /\[mcp_servers\.keep_me\]/)
+    assert.match(codexAfter, /\[mcp_servers\.tabby-space\]/)
+
+    // Co-installed Tabby plugin detection checks OS Tabby plugins directory.
+    assert.equal(inspectLegacyTabbyMcpPlugin(env).installed, false)
+    const legacyPluginDir = path.join(homeDir, 'Library', 'Application Support', 'tabby', 'plugins', 'node_modules', 'tabby-mcp-server')
+    fs.mkdirSync(legacyPluginDir, { recursive: true })
+    fs.writeFileSync(path.join(legacyPluginDir, 'package.json'), '{"name":"tabby-mcp-server","version":"1.9.0"}')
+    const pluginCheck = inspectLegacyTabbyMcpPlugin(env)
+    assert.equal(pluginCheck.installed, true)
+    assert.equal(pluginCheck.pluginPath, legacyPluginDir)
 })

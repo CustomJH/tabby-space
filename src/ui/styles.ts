@@ -16,6 +16,7 @@ export const TABBY_SPACE_CSS = `
   --ts-ink-secondary: #9AA8B5;
   --ts-ink-muted: #6C7B88;
   --ts-state-run: #75CDF2;
+  --ts-busy-blue: #38BDF8;
   --ts-state-wait: #F4BA59;
   --ts-state-ok: #76C9A1;
   --ts-state-err: #FF827B;
@@ -47,7 +48,8 @@ export const TABBY_SPACE_CSS = `
   position: relative !important;
 }
 
-.ts-host-viewport.ts-home-visible > start-page {
+.ts-host-viewport.ts-home-visible > start-page,
+.ts-host-viewport.ts-home-visible > tab-body.content-tab-active {
   visibility: hidden !important;
   pointer-events: none !important;
 }
@@ -196,18 +198,12 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 }
 
 .ts-top-dot.is-busy {
-  background: linear-gradient(135deg, var(--ts-aurora-1), var(--ts-aurora-2), var(--ts-aurora-3));
+  background-color: var(--ts-busy-blue, #38BDF8);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--ts-busy-blue, #38BDF8) 72%, transparent);
 }
 
 .ts-top-dot.is-busy::after {
-  content: '';
-  position: absolute;
-  inset: -2px;
-  border-radius: 2px;
-  border: 1px solid var(--ts-aurora-1);
-  pointer-events: none;
-  will-change: transform, opacity;
-  animation: ts-aurora-ping 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  display: none;
 }
 
 .ts-top-dot.is-delegated {
@@ -1434,10 +1430,10 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   border-bottom-color: transparent;
   background-image: linear-gradient(
     90deg,
-    color-mix(in oklab, var(--ts-aurora-1) 5%, transparent) 0%,
-    color-mix(in oklab, var(--ts-aurora-2) 3.5%, transparent) 36%,
-    color-mix(in oklab, var(--ts-aurora-3) 4.5%, transparent) 70%,
-    color-mix(in oklab, var(--ts-aurora-4, var(--ts-aurora-1)) 3.5%, transparent) 100%
+    color-mix(in oklab, #0E7C5A 9%, transparent) 0%,
+    color-mix(in oklab, #34D399 5%, transparent) 38%,
+    color-mix(in oklab, #7CE577 6%, transparent) 72%,
+    color-mix(in oklab, #0E7C5A 5%, transparent) 100%
   );
 }
 
@@ -1445,16 +1441,16 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   border-bottom-color: transparent;
   background-image: linear-gradient(
     90deg,
-    color-mix(in oklab, var(--ts-aurora-1) 6.5%, transparent) 0%,
-    color-mix(in oklab, var(--ts-aurora-2) 4.5%, transparent) 34%,
-    color-mix(in oklab, var(--ts-aurora-3) 5.5%, transparent) 68%,
-    color-mix(in oklab, var(--ts-aurora-4, var(--ts-aurora-1)) 4.5%, transparent) 100%
+    color-mix(in oklab, #0E7C5A 13%, transparent) 0%,
+    color-mix(in oklab, #7CE577 8%, transparent) 36%,
+    color-mix(in oklab, #34D399 9%, transparent) 70%,
+    color-mix(in oklab, #F4FFC7 5%, transparent) 100%
   );
 }
 
 .ts-agent-bar.is-standby .ts-accent-bar,
 .ts-agent-bar.is-busy .ts-accent-bar {
-  background: linear-gradient(135deg, var(--ts-aurora-1), var(--ts-aurora-3));
+  background: linear-gradient(135deg, #0E7C5A, #7CE577);
 }
 
 .ts-agent-bar.is-delegated {
@@ -1472,22 +1468,9 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   border-bottom: 1px solid var(--ts-input-border);
 }
 
-/* Viewport Perimeter Aurora: Phase-Coupled 3-Tier Gaussian Optical Stack
-   (1.5px specular core + 7px post-mask near bloom + 20px post-mask wide halo + soft top mist) */
+/* Full-Viewport Translucent Mesh Drift WebGL1 Aurora + Shader-Coupled Hairline Rim.
+   mix-blend-mode sits on .ts-agent-aurora itself so its z-index stacking context blends directly with sibling <tab-body>. */
 .ts-agent-aurora {
-  --ts-aurora-speed: 16s;
-  --ts-aurora-conic: conic-gradient(
-    from 0deg,
-    var(--ts-aurora-1) 0deg,
-    color-mix(in oklab, var(--ts-aurora-1) 50%, var(--ts-aurora-2)) 45deg,
-    var(--ts-aurora-2) 90deg,
-    color-mix(in oklab, var(--ts-aurora-2) 50%, var(--ts-aurora-3)) 135deg,
-    var(--ts-aurora-3) 180deg,
-    color-mix(in oklab, var(--ts-aurora-3) 50%, var(--ts-aurora-4, var(--ts-aurora-1))) 225deg,
-    var(--ts-aurora-4, var(--ts-aurora-1)) 270deg,
-    color-mix(in oklab, var(--ts-aurora-4, var(--ts-aurora-1)) 50%, var(--ts-aurora-1)) 315deg,
-    var(--ts-aurora-1) 360deg
-  );
   position: absolute;
   top: 32px;
   right: 0;
@@ -1496,25 +1479,30 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   z-index: 48;
   pointer-events: none;
   overflow: hidden;
-  contain: strict;
+  mix-blend-mode: screen;
 }
 
-.ts-agent-aurora.is-busy {
-  --ts-aurora-speed: 6.4s;
+.ts-agent-aurora.is-light {
+  mix-blend-mode: multiply;
 }
 
-.ts-agent-aurora.is-delegated {
-  --ts-aurora-speed: 9s;
-  --ts-aurora-conic: conic-gradient(
-    from 0deg,
-    var(--ts-aurora-wait-1) 0deg,
-    color-mix(in oklab, var(--ts-aurora-wait-1) 50%, var(--ts-aurora-wait-2)) 60deg,
-    var(--ts-aurora-wait-2) 120deg,
-    color-mix(in oklab, var(--ts-aurora-wait-1) 50%, var(--ts-aurora-wait-2)) 180deg,
-    var(--ts-aurora-wait-1) 240deg,
-    var(--ts-aurora-wait-2) 305deg,
-    var(--ts-aurora-wait-1) 360deg
-  );
+.ts-aurora-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  opacity: var(--ts-aurora-veil-scale, 1);
+  transition: opacity 260ms ease;
+}
+
+.ts-agent-aurora.is-light .ts-aurora-canvas {
+  opacity: 1;
+}
+
+.ts-agent-aurora.is-webgl-fallback .ts-aurora-canvas {
+  opacity: 0;
 }
 
 .ts-aurora-veil {
@@ -1522,144 +1510,44 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   pointer-events: none;
 }
 
-/* Tier 1: Crisp 1.25px-1.75px specular edge core */
-.ts-aurora-frame {
-  position: absolute;
+.ts-aurora-mesh-fallback {
   inset: 0;
-  padding: 1.25px;
-  box-sizing: border-box;
-  overflow: hidden;
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-  opacity: calc(0.68 * var(--ts-aurora-veil-scale, 1));
-  transition: opacity 240ms ease, padding 240ms ease;
-}
-
-.ts-agent-aurora.is-busy .ts-aurora-frame {
-  padding: 1.75px;
-  opacity: calc(0.92 * var(--ts-aurora-veil-scale, 1));
-}
-
-.ts-agent-aurora.is-delegated .ts-aurora-frame {
-  padding: 1.5px;
-  opacity: calc(0.88 * var(--ts-aurora-veil-scale, 1));
-}
-
-.ts-aurora-frame::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 150vmax;
-  height: 150vmax;
-  transform: translate3d(-50%, -50%, 0);
-  background: var(--ts-aurora-conic);
-  will-change: transform;
-  animation: ts-aurora-spin var(--ts-aurora-speed) linear infinite;
-}
-
-/* Shared inner XOR-masked perimeter ring blurred by its outer bloom wrapper */
-.ts-aurora-ring {
-  position: absolute;
-  inset: 0;
-  padding: 5px;
-  box-sizing: border-box;
-  overflow: hidden;
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-}
-
-.ts-aurora-ring::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 150vmax;
-  height: 150vmax;
-  transform: translate3d(-50%, -50%, 0);
-  background: var(--ts-aurora-conic);
-  will-change: transform;
-  animation: ts-aurora-spin var(--ts-aurora-speed) linear infinite;
-}
-
-/* Tier 2: Post-mask near-field optical bloom (0px -> 14px smooth Gaussian falloff) */
-.ts-aurora-bloom-near {
-  inset: -2px;
-  filter: blur(7px);
-  opacity: calc(0.36 * var(--ts-aurora-veil-scale, 1));
-  transition: opacity 240ms ease;
-}
-
-.ts-agent-aurora.is-busy .ts-aurora-bloom-near {
-  opacity: calc(0.64 * var(--ts-aurora-veil-scale, 1));
-}
-
-.ts-agent-aurora.is-delegated .ts-aurora-bloom-near {
-  opacity: calc(0.52 * var(--ts-aurora-veil-scale, 1));
-}
-
-/* Tier 3: Post-mask far-field atmospheric halo (0px -> 36px smooth Gaussian falloff) */
-.ts-aurora-bloom-far {
-  inset: -6px;
-  filter: blur(20px);
-  opacity: calc(0.24 * var(--ts-aurora-veil-scale, 1));
-  transition: opacity 240ms ease;
-}
-
-.ts-aurora-bloom-far .ts-aurora-ring {
-  padding: 13px;
-}
-
-.ts-agent-aurora.is-busy .ts-aurora-bloom-far {
-  opacity: calc(0.46 * var(--ts-aurora-veil-scale, 1));
-}
-
-.ts-agent-aurora.is-delegated .ts-aurora-bloom-far {
-  opacity: calc(0.36 * var(--ts-aurora-veil-scale, 1));
-}
-
-/* Tier 4: Gentle unskewed top horizon mist (keeps row-1 terminal text crystal clear) */
-.ts-aurora-veil-top {
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 64px;
+  opacity: 0;
+  box-shadow: inset 0 0 0 1px rgba(124, 229, 119, 0.20);
   background:
-    linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--ts-aurora-1) 14%, transparent) 0%,
-      color-mix(in oklab, var(--ts-aurora-2) 6%, transparent) 36%,
-      color-mix(in oklab, var(--ts-aurora-3) 2%, transparent) 70%,
-      transparent 100%
-    ),
-    radial-gradient(60% 90% at 24% 0%, color-mix(in oklab, var(--ts-aurora-1) 18%, transparent) 0%, transparent 76%),
-    radial-gradient(60% 90% at 76% 0%, color-mix(in oklab, var(--ts-aurora-3) 16%, transparent) 0%, transparent 76%);
-  opacity: calc(0.42 * var(--ts-aurora-veil-scale, 1));
-  transition: opacity 240ms ease;
+    radial-gradient(58% 54% at 22% 28%, rgba(124, 229, 119, 0.22) 0%, rgba(14, 124, 90, 0.12) 48%, transparent 78%),
+    radial-gradient(62% 58% at 78% 68%, rgba(244, 255, 199, 0.16) 0%, rgba(14, 124, 90, 0.14) 44%, transparent 76%),
+    radial-gradient(75% 70% at 50% 50%, rgba(14, 124, 90, 0.10) 0%, transparent 85%);
+  transition: opacity 260ms ease;
 }
 
-.ts-agent-aurora.is-busy .ts-aurora-veil-top {
-  opacity: calc(0.68 * var(--ts-aurora-veil-scale, 1));
-}
-
-.ts-agent-aurora.is-delegated .ts-aurora-veil-top {
+.ts-agent-aurora.is-delegated .ts-aurora-mesh-fallback {
+  box-shadow: inset 0 0 0 1px rgba(244, 186, 89, 0.24);
   background:
-    linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--ts-aurora-wait-1) 16%, transparent) 0%,
-      color-mix(in oklab, var(--ts-aurora-wait-2) 5%, transparent) 42%,
-      transparent 100%
-    );
-  opacity: calc(0.58 * var(--ts-aurora-veil-scale, 1));
+    radial-gradient(58% 54% at 24% 30%, rgba(244, 186, 89, 0.22) 0%, rgba(251, 146, 60, 0.10) 48%, transparent 78%),
+    radial-gradient(62% 58% at 76% 68%, rgba(255, 240, 199, 0.15) 0%, rgba(138, 75, 14, 0.12) 46%, transparent 76%);
 }
 
-@keyframes ts-aurora-spin {
-  from { transform: translate3d(-50%, -50%, 0) rotate(0deg); }
-  to { transform: translate3d(-50%, -50%, 0) rotate(360deg); }
+.ts-agent-aurora.is-light .ts-aurora-mesh-fallback {
+  box-shadow: inset 0 0 0 1px rgba(14, 124, 90, 0.16);
+  background:
+    radial-gradient(58% 54% at 22% 28%, rgba(130, 227, 183, 0.24) 0%, rgba(195, 243, 190, 0.12) 48%, transparent 78%),
+    radial-gradient(62% 58% at 78% 68%, rgba(99, 208, 170, 0.18) 0%, transparent 76%);
+}
+
+.ts-agent-aurora.is-light.is-delegated .ts-aurora-mesh-fallback {
+  box-shadow: inset 0 0 0 1px rgba(224, 142, 38, 0.18);
+  background:
+    radial-gradient(58% 54% at 24% 30%, rgba(246, 201, 127, 0.22) 0%, rgba(252, 228, 176, 0.12) 48%, transparent 78%),
+    radial-gradient(62% 58% at 76% 68%, rgba(234, 175, 96, 0.18) 0%, transparent 76%);
+}
+
+.ts-agent-aurora.is-webgl-fallback .ts-aurora-mesh-fallback {
+  opacity: 0.85;
+}
+
+.ts-agent-aurora.is-webgl-fallback.is-busy .ts-aurora-mesh-fallback {
+  opacity: 1;
 }
 
 @keyframes ts-aurora-card-shift {
@@ -2097,7 +1985,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-space-btn {
   position: relative;
-  height: 36px;
+  min-height: 36px;
   width: calc(100% - 8px);
   margin: 0 4px;
   border-radius: 6px;
@@ -2113,7 +2001,7 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
   justify-content: center;
   gap: 2px;
   cursor: pointer;
-  padding: 0;
+  padding: 3px 2px;
   box-sizing: border-box;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
@@ -2153,12 +2041,23 @@ tab-body.ts-bg-bootstrapping:not(.content-tab-active) {
 
 .ts-space-btn.is-agent-busy {
   color: var(--ts-state-run);
-  background-color: color-mix(in oklab, var(--ts-aurora-1) 10%, var(--ts-bg-surface));
-  border-color: color-mix(in oklab, var(--ts-aurora-1) 36%, var(--ts-rule));
 }
 
 .ts-space-btn.is-agent-busy .ts-space-dot {
-  background: linear-gradient(135deg, var(--ts-aurora-1), var(--ts-aurora-3));
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  background-color: var(--ts-busy-blue, #38BDF8);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ts-busy-blue, #38BDF8) 78%, transparent);
+}
+
+.ts-space-btn.is-agent-busy .ts-space-count {
+  color: var(--ts-state-run);
+  font-family: var(--ts-font-sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .ts-space-count {

@@ -483,7 +483,7 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     const health = await healthRes.json() as { ok: boolean, name: string, version: string, transport: string, recommendedEndpoint: string, toolMode: string }
     assert.equal(health.ok, true)
     assert.equal(health.name, 'tabby-space')
-    assert.equal(health.version, '0.3.2')
+    assert.equal(health.version, '0.3.3')
     assert.equal(health.transport, 'streamable-http')
     assert.equal(health.recommendedEndpoint, `${baseUrl}/space`)
     assert.equal(health.toolMode, 'adapter')
@@ -531,7 +531,7 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     assert.ok(sessionId)
     const initJson = await initRes.json() as { result: { serverInfo: { name: string, version: string } } }
     assert.equal(initJson.result.serverInfo.name, 'tabby-space')
-    assert.equal(initJson.result.serverInfo.version, '0.3.2')
+    assert.equal(initJson.result.serverInfo.version, '0.3.3')
 
     const notifyRes = await rpcPost(`${baseUrl}/space`, {
         jsonrpc: '2.0',
@@ -553,9 +553,11 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
 
     // Default adapter mode exposes 1 unified tool (`tabby_space`); ?tools=individual exposes all 41 tools.
     const listAdapterRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, authHeaders)
-    const adapterToolsJson = await listAdapterRes.json() as { result: { tools: Array<{ name: string }> } }
+    const adapterToolsJson = await listAdapterRes.json() as { result: { tools: Array<{ name: string, description: string }> } }
     assert.equal(adapterToolsJson.result.tools.length, 1)
     assert.equal(adapterToolsJson.result.tools[0].name, 'tabby_space')
+    assert.match(adapterToolsJson.result.tools[0].description, /Never call tab_adopt unless the user explicitly asked/i)
+    assert.match(adapterToolsJson.result.tools[0].description, /Never call space_select/i)
 
     const listIndividualRes = await rpcPost(`${baseUrl}/space?tools=individual`, { jsonrpc: '2.0', id: 201, method: 'tools/list' }, authHeaders)
     const toolsJson = await listIndividualRes.json() as { result: { tools: Array<{ name: string }> } }

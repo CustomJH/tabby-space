@@ -43,7 +43,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     },
     {
         name: 'space_create',
-        description: 'Create a dedicated Agent Space for a goal, or resume an existing agent space by spaceId or name. Tabs opened in this space do not steal user focus.',
+        description: 'Create a dedicated Agent Space for a goal, or resume an existing agent space by spaceId or name. Tabs opened in this space do not steal user focus. Note: approvalMode cannot downgrade a global "approve" policy to "auto".',
         inputSchema: {
             type: 'object',
             properties: {
@@ -57,7 +57,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     },
     {
         name: 'space_select',
-        description: 'Switch the visible Tabby window to a specific spaceId. Avoid calling this during background agent work unless the user asked to see the space.',
+        description: 'Switch the visible Tabby window to a specific spaceId. Never call space_select during background agent work (pass spaceId directly to each action instead); switching the visible space triggers mandatory user approval in Tabby.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -82,7 +82,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     },
     {
         name: 'space_take_over',
-        description: 'Resume or claim agent control of an Agent Space after a user hand-off or after a previous space_finish kept tabs.',
+        description: 'Resume agent control of an Agent Space after a user hand-off. If the user currently holds direct control (ownership="user"), taking over triggers mandatory user approval in Tabby.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -170,7 +170,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     },
     {
         name: 'tab_adopt',
-        description: 'Adopt an existing Tabby tab (such as a user-opened SSH session) into an Agent Space so the agent can operate on it.',
+        description: 'Adopt an existing Tabby tab into an Agent Space. Never call tab_adopt unless the user explicitly asked to share an already-open tab (prefer tab_open or quick_connect in your Agent Space instead). Adopting a user tab always requires explicit user approval inside Tabby.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -210,7 +210,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     },
     {
         name: 'tab_select',
-        description: 'Mark a tab as active within an Agent Space. By default stays in the background unless the space is visible or focusWindow=true.',
+        description: 'Mark a tab as active within an Agent Space. Stays in the background by default; setting focusWindow=true switches the user window and triggers mandatory user approval in Tabby.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -662,7 +662,8 @@ export const MCP_ADAPTER_TOOL_DEFINITION: McpToolDefinition = {
     description: [
         'Unified Tabby Space & MCP terminal adapter. Approve this single tool once to run all 41 Tabby operations across isolated Agent Spaces (zero interference with user spaces).',
         'Pass { action, params }. Call action="help" (optional params: { action } or { category: "space"|"profile"|"tab"|"terminal"|"sftp" }) for exact JSON schemas.',
-        'Workflow: space_create -> tab_open/quick_connect -> exec_command/sftp_* -> space_finish.',
+        'Workflow: always call space_create -> open dedicated tabs via tab_open or quick_connect -> exec_command/sftp_* -> space_finish.',
+        'Isolation rules: Never call tab_adopt unless the user explicitly asked to share an open tab (prefer tab_open/quick_connect). Never call space_select or tab_select(focusWindow=true) during background work unless the user asked to switch their visible screen.',
         'Spaces: space_list(), space_create({name|spaceId,color?,approvalMode?}), space_select({spaceId}), space_hand_off({spaceId,reason}), space_take_over({spaceId}), space_finish({spaceId,keep?}).',
         'Profiles: profile_list({query?,type?}), quick_connect({spaceId,query,label?,waitReadyMs?}).',
         'Tabs/Panes: tab_list({spaceId?,includeUserSpaces?}), tab_open({spaceId,profileId?,profileName?,label?,waitReadyMs?}), tab_adopt({spaceId,tabId,label?}), tab_release({spaceId,tab}), tab_close({spaceId,tab}), tab_select({spaceId,tab,focusWindow?}), tab_duplicate({spaceId,tab,label?,waitReadyMs?}), tab_rename({spaceId,tab,title?,label?}), tab_split({spaceId,tab,direction?,paneIndex?,waitReadyMs?}), pane_list({spaceId,tab}), pane_focus({spaceId,tab,paneIndex}).',

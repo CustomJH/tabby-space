@@ -125,6 +125,7 @@ test('deriveThemePalette adapts light color schemes with guaranteed contrast on 
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-ink-primary']), surface) >= 5.5)
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-state-wait']), surface) >= 4.5)
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-state-run']), surface) >= 4.5)
+        assert.ok(contrastRatio(mustParse(palette.tokens['--ts-busy-blue']), mustParse(palette.tokens['--ts-bg-canvas'])) >= 3.5)
         assert.ok(contrastRatio(mustParse(palette.tokens['--ts-state-err']), surface) >= 4.5)
         assert.ok(parseCssColor(palette.tokens['--ts-aurora-1']))
         assert.ok(parseCssColor(palette.tokens['--ts-aurora-2']))
@@ -212,11 +213,9 @@ test('deriveAuroraTokensForScheme preserves distinct theme hues and vivid chroma
     }
 })
 
-test('TABBY_SPACE_CSS keeps aurora frame centered under reduced motion, honors body.no-animations, and uses accessible rail contrast', () => {
-    assert.match(TABBY_SPACE_CSS, /\.ts-aurora-frame::before\s*\{[^}]*transform:\s*translate3d\(-50%,\s*-50%,\s*0\);/)
-    assert.match(TABBY_SPACE_CSS, /\.ts-aurora-ring::before\s*\{[^}]*transform:\s*translate3d\(-50%,\s*-50%,\s*0\);/)
-    assert.match(TABBY_SPACE_CSS, /\.ts-aurora-bloom-near\s*\{[^}]*filter:\s*blur\(7px\);/)
-    assert.match(TABBY_SPACE_CSS, /\.ts-aurora-bloom-far\s*\{[^}]*filter:\s*blur\(20px\);/)
+test('TABBY_SPACE_CSS avoids oversized rotating CSS border masks, honors body.no-animations, and uses accessible rail contrast', () => {
+    assert.doesNotMatch(TABBY_SPACE_CSS, /150vmax/)
+    assert.doesNotMatch(TABBY_SPACE_CSS, /ts-aurora-spin/)
     assert.doesNotMatch(TABBY_SPACE_CSS, /\.ts-agent-bar\.is-busy::after/)
     assert.match(TABBY_SPACE_CSS, /\.ts-space-btn\.is-agent-busy\s*\{[^}]*color:\s*var\(--ts-state-run\);/)
     assert.match(TABBY_SPACE_CSS, /\.ts-accent-bar\s*\{[^}]*border-radius:\s*50%;/)

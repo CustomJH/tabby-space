@@ -11,7 +11,10 @@ import {
     PaneOwnershipEntry,
     parseQuickConnectQuery,
     QuickConnectProviderLike,
+    requiresMandatoryUserApproval,
+    resolveAgentRequestedApprovalOverride,
     resolveQuickConnectFromProviders,
+    resolveSpaceBoundTabSelection,
     shouldAllowKeyInAiLockedView,
     syncTerminalReadOnlyLock,
     TerminalSessionLike,
@@ -478,4 +481,156 @@ test('AI mode terminal lock blocks user input, paste, close, and hotkeys until e
     term.sendInput('after-dispose\r')
     assert.equal(receivedInputs[receivedInputs.length - 1], 'after-dispose\r')
     assert.equal(await topTab.canClose(), true)
+})
+
+test('resolveAgentRequestedApprovalOverride blocks downgrading global approve to auto and requiresMandatoryUserApproval gates user-owned resources', () => {
+    // Agent cannot self-grant 'auto' when global policy OR existing per-space override is 'approve'.
+    assert.equal(resolveAgentRequestedApprovalOverride('approve', 'auto'), null)
+    assert.equal(resolveAgentRequestedApprovalOverride('approve', 'approve'), 'approve')
+    assert.equal(resolveAgentRequestedApprovalOverride('approve', undefined), null)
+    assert.equal(resolveAgentRequestedApprovalOverride('auto', 'auto', 'approve'), null)
+    assert.equal(resolveAgentRequestedApprovalOverride('auto', 'approve', 'approve'), 'approve')
+
+    // Agent may request stricter 'approve' or matching 'auto' when effective policy is 'auto'.
+    assert.equal(resolveAgentRequestedApprovalOverride('auto', 'approve'), 'approve')
+    assert.equal(resolveAgentRequestedApprovalOverride('auto', 'auto'), 'auto')
+    assert.equal(resolveAgentRequestedApprovalOverride('auto', undefined), null)
+
+    // Mandatory approval gates even when global/space mode is 'auto':
+    assert.equal(requiresMandatoryUserApproval({ action: 'tab_adopt', tabOrigin: 'user' }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'tab_adopt', tabOrigin: 'agent', sourceSpaceKind: 'user' }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'tab_adopt', tabOrigin: 'agent', sourceSpaceKind: 'agent', sourceSpaceOwnership: 'user' }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'tab_adopt', tabOrigin: 'agent', sourceSpaceKind: 'agent', sourceSpaceOwnership: 'agentDelegatedToUser' }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'tab_adopt', tabOrigin: 'agent', sourceSpaceKind: 'agent', sourceSpaceOwnership: 'agent' }), false)
+
+    assert.equal(requiresMandatoryUserApproval({ action: 'space_take_over', spaceOwnership: 'user' }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'space_take_over', spaceOwnership: 'agentDelegatedToUser' }), false)
+    assert.equal(requiresMandatoryUserApproval({ action: 'space_take_over', spaceOwnership: 'agent' }), false)
+
+    assert.equal(requiresMandatoryUserApproval({
+        action: 'space_select',
+        activeSpaceId: 'space-main',
+        targetSpaceId: 'agent-1',
+    }), true)
+    assert.equal(requiresMandatoryUserApproval({
+        action: 'space_select',
+        activeSpaceId: 'agent-1',
+        targetSpaceId: 'agent-1',
+    }), false)
+
+    assert.equal(requiresMandatoryUserApproval({
+        action: 'tab_select',
+        focusWindow: true,
+        activeSpaceId: 'space-main',
+        targetSpaceId: 'agent-1',
+    }), true)
+    assert.equal(requiresMandatoryUserApproval({
+        action: 'tab_select',
+        focusWindow: false,
+        activeSpaceId: 'space-main',
+        targetSpaceId: 'agent-1',
+    }), false)
+})
+
+test('resolveSpaceBoundTabSelection prevents space hijacking on tab close, tab cycle, adopt, and empty-space background open', () => {
+    // Global app.tabs order mixing Main user tabs and background Agent Space tabs:
+    // [tab-34 (Main), tab-36 (Main), tab-39 (agent-32), tab-40 (agent-33)]
+    const orderedTabs = [
+        { tabId: 'tab-34', spaceId: 'space-main' },
+        { tabId: 'tab-36', spaceId: 'space-main' },
+        { tabId: 'tab-39', spaceId: 'agent-32' },
+        { tabId: 'tab-40', spaceId: 'agent-33' },
+    ]
+
+    // 1) User closes rightmost Main tab (tab-38 was after tab-36); Tabby selects adjacent tab-39 (agent-32).
+    // Must stay in space-main and redirect focus to tab-36.
+    assert.deepEqual(
+        resolveSpaceBoundTabSelection({
+            activeSpaceId: 'space-main',
+            activeSpaceLastTabId: 'tab-36',
+            previousTabIdInActiveSpace: 'tab-38-closed',
+            candidateTabId: 'tab-39',
+            orderedTabs,
+        }),
+        { keepSpaceId: 'space-main', redirectToTabId: 'tab-36' },
+    )
+
+    // 2) User presses Ctrl+Tab (nextTab) from tab-36 (index 1) -> Tabby selects tab-39 (index 2).
+    // Must wrap forward within space-main to tab-34 (index 0).
+    assert.deepEqual(
+        resolveSpaceBoundTabSelection({
+            activeSpaceId: 'space-main',
+            activeSpaceLastTabId: 'tab-36',
+            previousTabIdInActiveSpace: 'tab-36',
+            candidateTabId: 'tab-39',
+            orderedTabs,
+        }),
+        { keepSpaceId: 'space-main', redirectToTabId: 'tab-34' },
+    )
+
+    // 3) User presses Ctrl+Shift+Tab (previousTab) from tab-34 (index 0) -> Tabby wraps to tab-40 (index 3).
+    // Must wrap backward within space-main to tab-36 (index 1).
+    assert.deepEqual(
+        resolveSpaceBoundTabSelection({
+            activeSpaceId: 'space-main',
+            activeSpaceLastTabId: 'tab-34',
+            previousTabIdInActiveSpace: 'tab-34',
+            candidateTabId: 'tab-40',
+            orderedTabs,
+        }),
+        { keepSpaceId: 'space-main', redirectToTabId: 'tab-36' },
+    )
+
+    // 4) User is on empty Space 2 (0 tabs in space-u2) while background agent restores tab-34 (Main) or closes last tab.
+    // Must keep Space 2 active with no tab redirect so Empty Space Home remains visible.
+    assert.deepEqual(
+        resolveSpaceBoundTabSelection({
+            activeSpaceId: 'space-u2',
+            activeSpaceLastTabId: null,
+            previousTabIdInActiveSpace: null,
+            candidateTabId: 'tab-34',
+            orderedTabs,
+        }),
+        { keepSpaceId: 'space-u2', redirectToTabId: null },
+    )
+
+    // 5) Selecting a tab that already belongs to activeSpaceId requires no redirect.
+    assert.deepEqual(
+        resolveSpaceBoundTabSelection({
+            activeSpaceId: 'space-main',
+            activeSpaceLastTabId: 'tab-34',
+            previousTabIdInActiveSpace: 'tab-34',
+            candidateTabId: 'tab-36',
+            orderedTabs,
+        }),
+        { keepSpaceId: 'space-main', redirectToTabId: null },
+    )
+
+    // 6) Non-cycling reconciliation (background agent tab_open or switchToSpace) restores activeSpaceLastTabId instead of cycling.
+    assert.deepEqual(
+        resolveSpaceBoundTabSelection({
+            activeSpaceId: 'space-main',
+            activeSpaceLastTabId: 'tab-36',
+            previousTabIdInActiveSpace: 'tab-36',
+            candidateTabId: 'tab-39',
+            orderedTabs,
+            allowCycle: false,
+        }),
+        { keepSpaceId: 'space-main', redirectToTabId: 'tab-36' },
+    )
+    assert.deepEqual(
+        resolveSpaceBoundTabSelection({
+            activeSpaceId: 'space-u2',
+            activeSpaceLastTabId: 'tab-u2-1',
+            previousTabIdInActiveSpace: 'tab-u2-1',
+            candidateTabId: 'tab-34',
+            orderedTabs: [
+                { tabId: 'tab-u2-1', spaceId: 'space-u2' },
+                { tabId: 'tab-34', spaceId: 'space-main' },
+                { tabId: 'tab-u2-2', spaceId: 'space-u2' },
+            ],
+            allowCycle: false,
+        }),
+        { keepSpaceId: 'space-u2', redirectToTabId: 'tab-u2-1' },
+    )
 })

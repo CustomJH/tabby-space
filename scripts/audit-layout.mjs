@@ -54,14 +54,14 @@ function escapeHtml (str: string): string {
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
-function renderClientRowsHtml (t: (k: MessageKey) => string): string {
+function renderClientRowsHtml (t: (k: MessageKey, v?: Record<string, string | number>) => string): string {
     const clients = [
-        { name: 'Claude Code', detected: true, state: 'installed', path: '~/.claude.json' },
-        { name: 'Codex CLI', detected: true, state: 'outdated', path: '~/.codex/config.toml' },
-        { name: 'Antigravity (agy)', detected: true, state: 'not_installed', path: '~/.gemini/config/mcp_config.json' },
-        { name: 'Cursor', detected: false, state: 'not_installed', path: '~/.cursor/mcp.json' },
-        { name: 'Windsurf', detected: false, state: 'error', path: '~/.codeium/windsurf/mcp_config.json', error: 'Unexpected token in JSON' },
-        { name: 'VS Code', detected: false, state: 'not_installed', path: '~/Library/Application Support/Code/User/mcp.json' },
+        { name: 'Claude Code', detected: true, state: 'installed', path: '~/.claude.json', conflicts: ['tabby-mcp'] },
+        { name: 'Codex CLI', detected: true, state: 'outdated', path: '~/.codex/config.toml', conflicts: [] },
+        { name: 'Antigravity (agy)', detected: true, state: 'not_installed', path: '~/.gemini/config/mcp_config.json', conflicts: [] },
+        { name: 'Cursor', detected: false, state: 'not_installed', path: '~/.cursor/mcp.json', conflicts: [] },
+        { name: 'Windsurf', detected: false, state: 'error', path: '~/.codeium/windsurf/mcp_config.json', conflicts: [], error: 'Unexpected token in JSON' },
+        { name: 'VS Code', detected: false, state: 'not_installed', path: '~/Library/Application Support/Code/User/mcp.json', conflicts: [] },
     ]
     const labelOf = (s: string) => s === 'installed' ? t('settings.clientInstalled') : s === 'outdated' ? t('settings.clientOutdated') : s === 'error' ? t('common.error') : t('settings.clientNotInstalled')
     const clsOf = (s: string) => s === 'installed' ? 'is-installed' : s === 'outdated' ? 'is-outdated' : s === 'error' ? 'is-err' : ''
@@ -74,9 +74,11 @@ function renderClientRowsHtml (t: (k: MessageKey) => string): string {
                     <span class="ts-client-state \${clsOf(c.state)}">\${escapeHtml(labelOf(c.state))}</span>
                 </div>
                 <div class="ts-client-path ts-mono">\${escapeHtml(c.path)}</div>
+                \${c.conflicts.length > 0 ? \`<div class="ts-client-warn">\${escapeHtml(t('settings.clientLegacyConflict', { names: c.conflicts.join(', ') }))}</div>\` : ''}
                 \${c.error ? \`<div class="ts-client-err">\${escapeHtml(c.error)}</div>\` : ''}
             </div>
             <div class="ts-inline-actions">
+                \${c.conflicts.length > 0 ? \`<button type="button" class="ts-s-btn ts-s-btn-warn">\${escapeHtml(t('settings.clientCleanConflictBtn'))}</button>\` : ''}
                 \${c.state !== 'installed' ? \`<button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(c.state === 'outdated' ? t('settings.clientUpdateBtn') : t('settings.clientInstallBtn'))}</button>\` : ''}
                 \${(c.state === 'installed' || c.state === 'outdated') ? \`<button type="button" class="ts-s-btn ts-s-btn-danger">\${escapeHtml(t('settings.clientRemoveBtn'))}</button>\` : ''}
             </div>
@@ -152,6 +154,7 @@ function renderSettingsSec2Html (t: (k: MessageKey, v?: Record<string, string | 
                 </div>
             </div>
             <div class="ts-spec-desc ts-sec4-desc">\${escapeHtml(t('settings.sec4Desc'))}</div>
+            <div class="ts-warn-bar">\${escapeHtml(t('settings.legacyPluginConflictWarn'))}</div>
             <div class="ts-client-table">\${renderClientRowsHtml(t)}</div>
             <div class="ts-manual-wrap">
                 <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.manualSnippetsToggle'))}</button>
@@ -337,7 +340,7 @@ function createMockBridge (lang: 'ko' | 'en', themeId?: string) {
         t: (key: MessageKey, params?: Record<string, string | number>) => translator(key, params),
         updateConfig: (patch: Partial<TabbySpaceConfig>) => { Object.assign(cfg, patch); if (patch.language) translator = createTranslator(patch.language === 'ko' ? 'ko' : 'en', ''); configChanged$.next() },
         getActiveThemePalette: () => deriveThemePalette(scheme),
-        getActiveAuroraTokens: () => null,
+        getActiveAuroraTokens: () => scheme ? deriveAuroraTokensForScheme(scheme) : null,
         getActiveColorSchemeName: () => scheme?.name ?? 'Tabby Default',
         getEffectiveApprovalMode: () => 'approve' as const,
         inspectAiClients: () => [],
@@ -370,6 +373,8 @@ function createMockBridge (lang: 'ko' | 'en', themeId?: string) {
 function buildRenderScreenTopSnippet () {
     return `
 ;(window as any).__renderAuditScreen = async function (opts: { screen: string, lang: 'ko' | 'en', width: number, height: number, openMenu?: boolean, theme?: string }) {
+    try { (window as any).__activeAuditOverlay?.ngOnDestroy?.() } catch {}
+    ;(window as any).__activeAuditOverlay = null
     document.head.querySelectorAll('style[data-audit]').forEach(s => s.remove())
     document.getElementById(TABBY_SPACE_THEME_STYLE_ID)?.remove()
     const styleEl = document.createElement('style')
@@ -468,6 +473,7 @@ function renderAuditAgentScreen (stage: HTMLElement, bridge: any, opts: { screen
     bridge.spaceManager.registerTab('tab-1', { spaceId: targetSpace.id, label: 'prod-web-01', origin: 'agent' })
     bridge.spaceManager.selectSpace(targetSpace.id)
     const svc = new SpaceOverlayService(bridge)
+    ;(window as any).__activeAuditOverlay = svc
     svc.init()
     if (opts.screen === 'agent-delegated') {
         void bridge.approvalManager.requestApproval({ effectiveMode: 'approve', timeoutSec: 60, spaceId: targetSpace.id, spaceName: targetSpace.name, tabLabel: 'prod-web-01', tool: 'exec_command', summary: 'Restart nginx', detail: 'systemctl restart nginx && curl -fsS http://127.0.0.1:8080/health' }).catch(() => {})
@@ -675,6 +681,24 @@ function buildDomCheckScript () {
                 const ar = agentBar.getBoundingClientRect();
                 if (aur.top < ar.bottom - 1) {
                     findings.push({ kind: "aurora-bar-overlap", el: ".ts-agent-bar <> .ts-agent-aurora", detail: "auroraTop=" + Math.round(aur.top) + " < barBottom=" + Math.round(ar.bottom) });
+                }
+            }
+            const auroraCanvas = aurora.querySelector(".ts-aurora-canvas");
+            const auroraFallback = aurora.querySelector(".ts-aurora-mesh-fallback");
+            if (!auroraCanvas || !auroraFallback) {
+                findings.push({ kind: "aurora-canvas-missing", el: ".ts-aurora-canvas", detail: "missing fullscreen aurora canvas or fallback" });
+            } else {
+                const cst = getComputedStyle(auroraCanvas);
+                if (cst.pointerEvents !== "none") {
+                    findings.push({ kind: "aurora-canvas-blocks-input", el: ".ts-aurora-canvas", detail: "pointerEvents=" + cst.pointerEvents });
+                }
+                const cr = auroraCanvas.getBoundingClientRect();
+                if (Math.abs(cr.width - aur.width) > 1 || Math.abs(cr.height - aur.height) > 1) {
+                    findings.push({ kind: "aurora-canvas-not-fullscreen", el: ".ts-aurora-canvas", detail: Math.round(cr.width) + "x" + Math.round(cr.height) + " != " + Math.round(aur.width) + "x" + Math.round(aur.height) });
+                }
+                const hitCenter = document.elementFromPoint(aur.left + aur.width * 0.25, aur.top + aur.height * 0.75);
+                if (hitCenter && (hitCenter === aurora || aurora.contains(hitCenter))) {
+                    findings.push({ kind: "aurora-intercepts-hit-test", el: describe(hitCenter), detail: "elementFromPoint hit aurora layer" });
                 }
             }
         }

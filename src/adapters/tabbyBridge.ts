@@ -28,6 +28,11 @@ import {
 } from '../i18n'
 import { ApprovalManager } from '../core/approvalManager'
 import {
+    AgentActivityCoordinator,
+    restoreFocusIfStolen,
+    runWithoutStealingTabSelection,
+} from '../core/activityCoordinator'
+import {
     bindPaneOwnership,
     ClosableTabLike,
     GuardableTerminalLike,
@@ -36,8 +41,12 @@ import {
     isSpaceAiControlled,
     isTerminalSessionClosed as checkTerminalSessionClosed,
     observeSplitTabPanes,
+    OrderedSpaceTabEntry,
     PaneOwnershipEntry,
+    requiresMandatoryUserApproval,
+    resolveAgentRequestedApprovalOverride,
     resolveQuickConnectFromProviders,
+    resolveSpaceBoundTabSelection,
     SplitTabObservableLike,
     syncTerminalReadOnlyLock,
     TerminalSessionSnapshotLike,
@@ -61,8 +70,10 @@ import {
 } from '../core/sftpOperations'
 import { resolvePersistedUserSpaces, SpaceManager } from '../core/spaceManager'
 import {
+    inspectLegacyTabbyMcpPlugin,
     inspectMcpClients,
     installAllDetectedMcpClients,
+    LegacyPluginConflictStatus,
     McpClientStatus,
     McpInstallBatchResult,
 } from '../mcp/clientInstaller'
@@ -163,6 +174,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     readonly mcpProtocol: McpProtocolHandler
     readonly mcpServer: McpHttpServer
 
+    private readonly activityCoordinator: AgentActivityCoordinator
     private readonly logger: Logger
     private readonly subs = new Subscription()
     private readonly tabIds = new WeakMap<BaseTabComponent, string>()
@@ -175,7 +187,9 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     private readonly closedTerminals = new WeakSet<object>()
     private readonly closeGuardByTopTab = new WeakMap<object, () => void>()
     private readonly sftpCache = new WeakMap<object, Promise<SFTPSession>>()
+    private readonly lastObservedTabBySpace = new Map<string, string>()
     private unsubSpaceLocks: (() => void) | null = null
+    private redirectingActiveTab = false
     private agentInputDepth = 0
     private tabSeq = 0
     private pendingAgentOpen: PendingAgentOpen | null = null
@@ -200,6 +214,11 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     ) {
         this.logger = log.create('tabby-space')
         this.spaceManager = new SpaceManager()
+        this.activityCoordinator = new AgentActivityCoordinator((spaceId, patch) => {
+            if (this.spaceManager.getSpace(spaceId)) {
+                this.spaceManager.setActivity(spaceId, patch)
+            }
+        })
         this.approvalManager = new ApprovalManager()
         this.commandRunner = new CommandRunner()
         this.sftpTransfers = new SftpTransferManager()
@@ -256,17 +275,15 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         this.subs.add(
             this.app.activeTabChange$.subscribe(tab => {
                 if (!tab) {
+                    this.reconcileActiveSpaceTab(null, false)
                     return
                 }
                 const top = this.resolveTopTab(tab)
                 const tabId = this.ensureTabId(top)
-                const meta = this.spaceManager.getTab(tabId)
-                if (meta) {
-                    this.spaceManager.setLastActiveTab(meta.spaceId, tabId)
-                    if (!this.pendingAgentOpen && meta.spaceId !== this.spaceManager.getActiveSpaceId()) {
-                        this.spaceManager.selectSpace(meta.spaceId)
-                    }
+                if (!this.spaceManager.getTab(tabId)) {
+                    return
                 }
+                this.reconcileActiveSpaceTab(tabId, true)
             }),
         )
 
@@ -285,6 +302,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             sub.unsubscribe()
         }
         this.inputSubsByTabId.clear()
+        this.activityCoordinator.dispose()
         this.sftpTransfers.dispose()
         this.approvalManager.dispose()
         void this.mcpServer.stop()
@@ -505,6 +523,14 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         }
     }
 
+    inspectLegacyPluginConflict (): LegacyPluginConflictStatus {
+        try {
+            return inspectLegacyTabbyMcpPlugin()
+        } catch {
+            return { installed: false, pluginPath: null }
+        }
+    }
+
     registerAllDetectedAiClients (): McpInstallBatchResult {
         const cfg = this.getConfig()
         const result = installAllDetectedMcpClients(
@@ -539,17 +565,13 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
     switchToSpace (spaceId: string): SpaceRecord {
         const space = this.spaceManager.selectSpace(spaceId)
-        const tabsInSpace = this.spaceManager.getTabsInSpace(space.id)
-        if (tabsInSpace.length > 0) {
-            const preferredId = space.lastActiveTabId && tabsInSpace.some(t => t.tabId === space.lastActiveTabId)
-                ? space.lastActiveTabId
-                : tabsInSpace[tabsInSpace.length - 1].tabId
-            const targetTab = this.tabsById.get(preferredId)
-            if (targetTab && this.app.tabs.includes(targetTab)) {
-                this.app.selectTab(targetTab)
-            }
-        }
+        this.reconcileActiveSpaceTab(undefined, false)
         return space
+    }
+
+    moveTabToSpaceFromUi (tabId: string, targetSpaceId: string): void {
+        this.spaceManager.moveTabToSpace(tabId, targetSpaceId)
+        this.reconcileActiveSpaceTab(undefined, false)
     }
 
     async openDefaultTerminalInActiveSpace (): Promise<void> {
@@ -583,7 +605,15 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         await this.runInZoneAsync(() => this.profiles.openNewTabForProfile(target))
     }
 
+    isOpeningBackgroundAgentTab (): boolean {
+        return Boolean(
+            this.pendingAgentOpen
+            && this.pendingAgentOpen.prevSpaceId !== this.pendingAgentOpen.spaceId,
+        )
+    }
+
     takeControlByUser (spaceId: string): void {
+        this.activityCoordinator.clearSpace(spaceId)
         for (const tab of this.spaceManager.getTabsInSpace(spaceId)) {
             this.commandRunner.cancelTab(tab.tabId, 'User took control of the space')
         }
@@ -602,7 +632,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     decideApproval (approvalId: string, decision: ApprovalDecision): void {
         if (decision === 'allow_space') {
             const req = this.approvalManager.getPending().find(item => item.id === approvalId)
-            if (req) {
+            if (req && this.spaceManager.getSpace(req.spaceId)?.kind === 'agent') {
                 this.spaceManager.setSpaceApprovalOverride(req.spaceId, 'auto')
             }
         }
@@ -736,6 +766,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         approvalMode?: ApprovalMode
     }): Promise<{ space: SpaceRecord, created: boolean, tabs: TabSnapshot[] }> {
         this.registerExistingTabs()
+        const globalMode = this.getConfig().approvalMode
         if (params.spaceId) {
             const existing = this.spaceManager.getSpace(params.spaceId)
             if (!existing) {
@@ -744,8 +775,13 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             if (existing.kind !== 'agent') {
                 throw new SpaceError('SPACE_NOT_AGENT', `Space '${params.spaceId}' is a user space`, { spaceId: params.spaceId })
             }
-            if (params.approvalMode) {
-                this.spaceManager.setSpaceApprovalOverride(existing.id, params.approvalMode)
+            const allowedOverride = resolveAgentRequestedApprovalOverride(
+                globalMode,
+                params.approvalMode,
+                existing.approvalOverride,
+            )
+            if (allowedOverride) {
+                this.spaceManager.setSpaceApprovalOverride(existing.id, allowedOverride)
             }
             return {
                 space: this.spaceManager.getSpace(existing.id)!,
@@ -760,8 +796,13 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         }
         const byName = this.spaceManager.findAgentSpaceByName(name)
         if (byName) {
-            if (params.approvalMode) {
-                this.spaceManager.setSpaceApprovalOverride(byName.id, params.approvalMode)
+            const allowedOverride = resolveAgentRequestedApprovalOverride(
+                globalMode,
+                params.approvalMode,
+                byName.approvalOverride,
+            )
+            if (allowedOverride) {
+                this.spaceManager.setSpaceApprovalOverride(byName.id, allowedOverride)
             }
             return {
                 space: this.spaceManager.getSpace(byName.id)!,
@@ -770,9 +811,10 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             }
         }
 
+        const allowedOverride = resolveAgentRequestedApprovalOverride(globalMode, params.approvalMode, null)
         const created = this.spaceManager.createAgentSpace(name, {
             color: params.color,
-            approvalOverride: params.approvalMode ?? null,
+            approvalOverride: allowedOverride,
         })
         return {
             space: created,
@@ -782,11 +824,34 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     }
 
     async selectSpace (params: { spaceId: string }): Promise<{ activeSpaceId: string, space: SpaceRecord }> {
+        const target = this.spaceManager.getSpace(params.spaceId)
+        if (!target) {
+            throw new SpaceError('SPACE_NOT_FOUND', `Space '${params.spaceId}' not found`, { spaceId: params.spaceId })
+        }
+        const currentActiveId = this.spaceManager.getActiveSpaceId()
+        if (requiresMandatoryUserApproval({
+            action: 'space_select',
+            activeSpaceId: currentActiveId,
+            targetSpaceId: target.id,
+        })) {
+            await this.ensureApproved(
+                target,
+                null,
+                'space_select',
+                `Switch visible window to '${target.name}'`,
+                `Switch active Tabby space from '${currentActiveId}' to '${target.name}' (${target.id})`,
+                { forceApproval: true },
+            )
+            if (!this.spaceManager.getSpace(params.spaceId)) {
+                throw new SpaceError('SPACE_NOT_FOUND', `Space '${params.spaceId}' no longer exists`, { spaceId: params.spaceId })
+            }
+        }
         const space = this.runInZone(() => this.switchToSpace(params.spaceId))
         return { activeSpaceId: this.spaceManager.getActiveSpaceId(), space }
     }
 
     async handOffSpace (params: { spaceId: string, reason: string }): Promise<{ space: SpaceRecord }> {
+        this.activityCoordinator.clearSpace(params.spaceId)
         this.approvalManager.denyAllForSpace(params.spaceId, 'Space handed off to user')
         this.sftpTransfers.cancelForSpace(params.spaceId)
         const space = this.runInZone(() => {
@@ -798,6 +863,30 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
     }
 
     async takeOverSpace (params: { spaceId: string }): Promise<{ space: SpaceRecord, tabs: TabSnapshot[] }> {
+        const existing = this.spaceManager.getSpace(params.spaceId)
+        if (!existing) {
+            throw new SpaceError('SPACE_NOT_FOUND', `Space '${params.spaceId}' not found`, { spaceId: params.spaceId })
+        }
+        if (existing.kind !== 'agent') {
+            throw new SpaceError('SPACE_NOT_AGENT', `Space '${params.spaceId}' is not an agent space`, { spaceId: params.spaceId })
+        }
+        if (existing.ownership !== 'agent') {
+            const forceApproval = requiresMandatoryUserApproval({
+                action: 'space_take_over',
+                spaceOwnership: existing.ownership,
+            })
+            await this.ensureApproved(
+                existing,
+                null,
+                'space_take_over',
+                `Resume agent control of '${existing.name}'`,
+                `Return space '${existing.name}' (${existing.id}, ownership=${existing.ownership}) to AI control`,
+                { forceApproval },
+            )
+            if (!this.spaceManager.getSpace(params.spaceId)) {
+                throw new SpaceError('SPACE_NOT_FOUND', `Space '${params.spaceId}' no longer exists`, { spaceId: params.spaceId })
+            }
+        }
         const space = this.runInZone(() => this.spaceManager.claimOrTakeOverByAgent(params.spaceId))
         return {
             space,
@@ -812,6 +901,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         keptTabIds: string[]
         protectedUserTabIds: string[]
     }> {
+        this.activityCoordinator.clearSpace(params.spaceId)
         this.approvalManager.denyAllForSpace(params.spaceId, 'Agent space finished')
         this.sftpTransfers.cancelForSpace(params.spaceId)
         const plan = this.runInZone(() => this.spaceManager.planFinishAgentSpace(params.spaceId, params.keep ?? []))
@@ -877,6 +967,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             activitySummary: this.t('bridge.actQuickConnect', { target: profile.name || query }),
             label: params.label,
             waitReadyMs: params.waitReadyMs ?? 4_000,
+            prepareFn: () => this.prepareProfileOpenFn(profile),
             openFn: () => this.profiles.openNewTabForProfile(profile),
             failureMessage: `Tabby failed to quick-connect '${query}'`,
         })
@@ -921,9 +1012,34 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             activitySummary: this.t('bridge.actOpenTab', { name: profile.name }),
             label: params.label,
             waitReadyMs: params.waitReadyMs ?? 4_000,
+            prepareFn: () => this.prepareProfileOpenFn(profile),
             openFn: () => this.profiles.openNewTabForProfile(profile),
             failureMessage: `Tabby failed to open profile '${profile.name}'`,
         })
+    }
+
+    private async prepareProfileOpenFn (profile: PartialProfile<Profile>): Promise<(() => Promise<BaseTabComponent | null>) | null> {
+        if (typeof this.profiles.newTabParametersForProfile !== 'function') {
+            return null
+        }
+        const tabParams = await this.runInZoneAsync(() => this.profiles.newTabParametersForProfile(profile))
+        if (!tabParams) {
+            return async () => null
+        }
+        return async () => this.app.openNewTab(tabParams)
+    }
+
+    private isRegisteredTabInActiveSpace (candidate: unknown): boolean {
+        if (!candidate || typeof candidate !== 'object') {
+            return false
+        }
+        const top = this.resolveTopTab(candidate as BaseTabComponent)
+        const tabId = this.tabIds.get(top)
+        if (!tabId) {
+            return false
+        }
+        const meta = this.spaceManager.getTab(tabId)
+        return Boolean(meta && meta.spaceId === this.spaceManager.getActiveSpaceId())
     }
 
     private openTabIntoAgentSpace (opts: {
@@ -932,6 +1048,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         activitySummary: string
         label?: string
         waitReadyMs: number
+        prepareFn?: () => Promise<(() => Promise<BaseTabComponent | null>) | null>
         openFn: () => Promise<BaseTabComponent | null>
         failureMessage: string
     }): Promise<{ tab: TabSnapshot }> {
@@ -941,8 +1058,15 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             opts.activitySummary,
             async () => {
                 this.spaceManager.assertAgentControl(opts.spaceId)
+                const preparedOpenFn = (await opts.prepareFn?.()) ?? opts.openFn
+                this.spaceManager.assertAgentControl(opts.spaceId)
+
                 const prevActiveTab = this.app.activeTab
                 const prevSpaceId = this.spaceManager.getActiveSpaceId()
+                const isBackgroundSpace = prevSpaceId !== opts.spaceId
+                const prevFocusedEl = typeof document !== 'undefined'
+                    ? (document.activeElement as HTMLElement | null)
+                    : null
 
                 this.pendingAgentOpen = {
                     spaceId: opts.spaceId,
@@ -953,7 +1077,13 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
                 let opened: BaseTabComponent | null = null
                 try {
-                    opened = await this.runInZoneAsync(() => opts.openFn())
+                    opened = await runWithoutStealingTabSelection({
+                        app: this.app,
+                        isBackgroundSpace,
+                        canSelectDuringOpen: candidate => this.isRegisteredTabInActiveSpace(candidate),
+                        openFn: () => this.runInZoneAsync(() => preparedOpenFn()),
+                        afterOpenTick: () => this.tickUi(),
+                    })
                 } finally {
                     this.pendingAgentOpen = null
                 }
@@ -970,10 +1100,16 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                     this.spaceManager.moveTabToSpace(tabId, opts.spaceId)
                 }
 
-                if (prevSpaceId !== opts.spaceId && prevActiveTab && this.app.tabs.includes(prevActiveTab)) {
-                    this.runInZone(() => this.app.selectTab(prevActiveTab))
+                if (isBackgroundSpace) {
+                    this.reconcileActiveSpaceTab(undefined, false)
                 }
                 this.tickUi()
+                if (isBackgroundSpace) {
+                    restoreFocusIfStolen(
+                        prevFocusedEl,
+                        () => (typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null),
+                    )
+                }
 
                 this.attachSessionObserver(tabId, top)
                 this.attachUserInputGuard(tabId, top)
@@ -1011,13 +1147,20 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         const top = this.tabsById.get(params.tabId)
         const title = top?.title || params.tabId
 
-        if (existing.origin === 'user') {
+        const sourceSpace = this.spaceManager.getSpace(existing.spaceId)
+        if (existing.spaceId !== space.id && requiresMandatoryUserApproval({
+            action: 'tab_adopt',
+            tabOrigin: existing.origin,
+            sourceSpaceKind: sourceSpace?.kind,
+            sourceSpaceOwnership: sourceSpace?.ownership,
+        })) {
             await this.ensureApproved(
                 space,
                 existing.label,
                 'tab_adopt',
                 `Adopt user tab '${title}'`,
-                `Move user tab ${params.tabId} (${title}) into agent space '${space.name}'`,
+                `Move tab ${params.tabId} (${title}) into agent space '${space.name}'`,
+                { forceApproval: true },
             )
             this.spaceManager.assertAgentControl(space.id)
         }
@@ -1031,6 +1174,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             this.attachSessionObserver(updated.tabId, liveTop)
             this.attachUserInputGuard(updated.tabId, liveTop)
         }
+        this.reconcileActiveSpaceTab(undefined, false)
         return { tab: this.buildSingleTabSnapshot(updated) }
     }
 
@@ -1038,6 +1182,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         const moved = this.spaceManager.releaseTabFromAgentSpace(params.spaceId, params.tab)
         this.commandRunner.cancelTab(moved.tabId, 'Tab released to user space')
         this.sftpTransfers.cancelForTab(moved.tabId)
+        this.reconcileActiveSpaceTab(undefined, false)
         return { tab: this.buildSingleTabSnapshot(moved) }
     }
 
@@ -1055,6 +1200,31 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
     async selectTab (params: { spaceId: string, tab: string, focusWindow?: boolean }): Promise<{ tab: TabSnapshot, windowFocused: boolean }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
+        const initialRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
+        const initialTop = this.tabsById.get(initialRecord.tabId)
+        if (!initialTop || !this.app.tabs.includes(initialTop)) {
+            throw new SpaceError('TAB_NOT_FOUND', `Tab '${initialRecord.tabId}' is no longer open`, { tabId: initialRecord.tabId })
+        }
+
+        const focusWindow = Boolean(params.focusWindow)
+        if (focusWindow) {
+            const forceApproval = requiresMandatoryUserApproval({
+                action: 'tab_select',
+                focusWindow,
+                activeSpaceId: this.spaceManager.getActiveSpaceId(),
+                targetSpaceId: space.id,
+            })
+            await this.ensureApproved(
+                space,
+                initialRecord.label,
+                'tab_select',
+                `Focus window on ${initialRecord.label} in '${space.name}'`,
+                `Switch active Tabby window to space '${space.name}' (${space.id}), tab ${initialRecord.label}`,
+                { forceApproval },
+            )
+            this.spaceManager.assertAgentControl(space.id)
+        }
+
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
         const top = this.tabsById.get(record.tabId)
         if (!top || !this.app.tabs.includes(top)) {
@@ -1063,9 +1233,9 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
 
         this.spaceManager.setLastActiveTab(space.id, record.tabId)
         let windowFocused = false
-        if (params.focusWindow || this.spaceManager.getActiveSpaceId() === space.id) {
+        if (focusWindow || this.spaceManager.getActiveSpaceId() === space.id) {
             this.runInZone(() => {
-                if (params.focusWindow) {
+                if (focusWindow) {
                     this.spaceManager.selectSpace(space.id)
                 }
                 this.app.selectTab(top)
@@ -1982,11 +2152,9 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             })
             this.attachSessionObserver(tabId, top)
             this.attachUserInputGuard(tabId, top)
-            if (pending.prevSpaceId !== pending.spaceId && pending.prevActiveTab && this.app.tabs.includes(pending.prevActiveTab)) {
+            if (pending.prevSpaceId !== pending.spaceId) {
                 queueMicrotask(() => {
-                    if (pending.prevActiveTab && this.app.tabs.includes(pending.prevActiveTab)) {
-                        this.runInZone(() => this.app.selectTab(pending.prevActiveTab))
-                    }
+                    this.reconcileActiveSpaceTab(undefined, false)
                 })
             }
             return
@@ -1997,6 +2165,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         }
         this.attachSessionObserver(tabId, top)
         this.attachUserInputGuard(tabId, top)
+        this.reconcileActiveSpaceTab(undefined, false)
     }
 
     private handleTabRemoved (tab: BaseTabComponent): void {
@@ -2011,6 +2180,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         }
         this.spaceManager.unregisterTab(tabId)
         this.cleanupTab(tabId)
+        this.reconcileActiveSpaceTab(undefined, false)
     }
 
     private cleanupTab (tabId: string): void {
@@ -2021,7 +2191,81 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             sub.unsubscribe()
             this.inputSubsByTabId.delete(tabId)
         }
+        for (const [spaceId, observedTabId] of this.lastObservedTabBySpace.entries()) {
+            if (observedTabId === tabId) {
+                this.lastObservedTabBySpace.delete(spaceId)
+            }
+        }
         this.tabsById.delete(tabId)
+    }
+
+    private collectOrderedSpaceTabs (): OrderedSpaceTabEntry[] {
+        const ordered: OrderedSpaceTabEntry[] = []
+        for (const rawTab of this.app.tabs) {
+            const top = this.resolveTopTab(rawTab)
+            const tabId = this.tabIds.get(top)
+            if (!tabId) {
+                continue
+            }
+            const meta = this.spaceManager.getTab(tabId)
+            if (meta) {
+                ordered.push({ tabId, spaceId: meta.spaceId })
+            }
+        }
+        return ordered
+    }
+
+    private reconcileActiveSpaceTab (candidateTabId?: string | null, allowCycle = false): void {
+        if (this.redirectingActiveTab) {
+            return
+        }
+        const activeSpaceId = this.spaceManager.getActiveSpaceId()
+        const activeSpace = this.spaceManager.getSpace(activeSpaceId)
+        if (!activeSpace) {
+            return
+        }
+        const currentTop = this.app.activeTab ? this.resolveTopTab(this.app.activeTab) : null
+        const currentTabId = candidateTabId !== undefined
+            ? candidateTabId
+            : (currentTop ? (this.tabIds.get(currentTop) ?? null) : null)
+
+        if (currentTabId && !this.spaceManager.getTab(currentTabId)) {
+            return
+        }
+
+        const decision = resolveSpaceBoundTabSelection({
+            activeSpaceId,
+            activeSpaceLastTabId: activeSpace.lastActiveTabId,
+            previousTabIdInActiveSpace: this.lastObservedTabBySpace.get(activeSpaceId) ?? null,
+            candidateTabId: currentTabId,
+            orderedTabs: this.collectOrderedSpaceTabs(),
+            allowCycle,
+        })
+
+        if (decision.redirectToTabId) {
+            const targetTop = this.tabsById.get(decision.redirectToTabId)
+            if (targetTop && this.app.tabs.includes(targetTop)) {
+                if (this.app.activeTab !== targetTop) {
+                    this.redirectingActiveTab = true
+                    try {
+                        this.runInZone(() => this.app.selectTab(targetTop))
+                    } finally {
+                        this.redirectingActiveTab = false
+                    }
+                }
+                this.lastObservedTabBySpace.set(activeSpaceId, decision.redirectToTabId)
+                this.spaceManager.setLastActiveTab(activeSpaceId, decision.redirectToTabId)
+            }
+            return
+        }
+
+        if (currentTabId) {
+            const meta = this.spaceManager.getTab(currentTabId)
+            if (meta && meta.spaceId === activeSpaceId) {
+                this.lastObservedTabBySpace.set(activeSpaceId, currentTabId)
+                this.spaceManager.setLastActiveTab(activeSpaceId, currentTabId)
+            }
+        }
     }
 
     private ensureTabId (topTab: BaseTabComponent): string {
@@ -2592,8 +2836,11 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         tool: string,
         summary: string,
         detail: string,
+        options?: { forceApproval?: boolean },
     ): Promise<void> {
-        const effectiveMode = this.getEffectiveApprovalMode(space)
+        const effectiveMode: ApprovalMode = options?.forceApproval
+            ? 'approve'
+            : this.getEffectiveApprovalMode(space)
         if (effectiveMode === 'auto') {
             return
         }
@@ -2607,18 +2854,13 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             summary,
             detail,
         })
-        if (decision === 'allow_space') {
+        if (decision === 'allow_space' && space.kind === 'agent') {
             this.spaceManager.setSpaceApprovalOverride(space.id, 'auto')
         }
     }
 
     private async withActivity<T> (spaceId: string, tool: string, summary: string, fn: () => Promise<T>): Promise<T> {
-        this.spaceManager.setActivity(spaceId, { busy: true, tool, summary })
-        try {
-            return await fn()
-        } finally {
-            this.spaceManager.setActivity(spaceId, { busy: false, tool: null, summary: null })
-        }
+        return this.activityCoordinator.run(spaceId, tool, summary, fn)
     }
 }
 

@@ -56,3 +56,21 @@ test('parseCustomLocalePatch validates JSON and createTranslator applies custom 
     assert.equal(roundTrip.error, null)
     assert.equal(roundTrip.count, Object.keys(KO_MESSAGES).length)
 })
+
+test('MCP conflict messages describe co-installed Tabby MCP entries as another MCP plugin/entry rather than an old version', () => {
+    const conflictKeys = [
+        'settings.clientCleanConflictBtn',
+        'settings.clientLegacyConflict',
+        'settings.clientConflictCleanedNotice',
+        'settings.legacyPluginConflictWarn',
+    ] as const
+
+    for (const key of conflictKeys) {
+        assert.doesNotMatch(KO_MESSAGES[key], /구버전/, `${key} in KO_MESSAGES must not label another plugin as 구버전`)
+        assert.doesNotMatch(EN_MESSAGES[key], /\blegacy\b/i, `${key} in EN_MESSAGES must not label another plugin as legacy`)
+    }
+    assert.match(KO_MESSAGES['settings.legacyPluginConflictWarn'], /다른 Tabby MCP 플러그인/)
+    assert.match(KO_MESSAGES['settings.clientLegacyConflict'], /다른 Tabby MCP 항목/)
+    assert.match(EN_MESSAGES['settings.legacyPluginConflictWarn'], /Another Tabby MCP plugin/)
+    assert.match(EN_MESSAGES['settings.clientLegacyConflict'], /Another Tabby MCP entry/)
+})
