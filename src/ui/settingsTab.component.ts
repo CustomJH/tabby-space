@@ -43,7 +43,6 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             <header class="ts-settings-head">
                 <div>
                     <h3 class="ts-settings-title">Spaces &amp; MCP</h3>
-                    <p class="ts-settings-sub">{{ t('settings.subtitle') }}</p>
                 </div>
                 <div class="ts-server-badge" [ngClass]="statusClass">
                     <span class="ts-status-sq"></span>
@@ -56,8 +55,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                 <div class="ts-section-head">
                     <h5 class="ts-section-title">{{ t('settings.sec1Title') }}</h5>
                     <div class="ts-section-actions">
-                        <span class="ts-muted">{{ t('mcp.loopbackOnly') }}</span>
-                        <button type="button" class="ts-s-btn" (click)="restartServer()">{{ t('mcp.restart') }}</button>
+                        <button type="button" class="ts-s-btn ts-s-btn-ghost" (click)="restartServer()">{{ t('mcp.restart') }}</button>
                     </div>
                 </div>
                 <div *ngIf="mcpStatus.error" class="ts-error-bar">{{ mcpStatus.error }}</div>
@@ -71,20 +69,11 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         <div class="ts-inline-actions">
                             <button
                                 type="button"
-                                class="ts-s-btn"
+                                class="ts-s-btn ts-s-btn-ghost"
                                 [class.is-copied]="endpointCopied"
                                 (click)="copyEndpointUrl()"
                             >
                                 {{ endpointCopied ? t('common.copied') : t('common.copy') }}
-                            </button>
-                            <button
-                                type="button"
-                                class="ts-s-btn ts-s-btn-primary"
-                                [class.is-copied]="aiBatchSynced"
-                                [title]="t('mcp.registerAiTitle')"
-                                (click)="registerAllAiClients()"
-                            >
-                                {{ aiBatchSynced ? t('mcp.registerAiDone') : t('mcp.registerAiBtn') }}
                             </button>
                         </div>
                     </div>
@@ -96,8 +85,10 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.mcpEnabled') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.mcpEnabledDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.mcpEnabled') }}</span>
+                            <span class="ts-spec-tag ts-mono">{{ t('settings.specLoopback') }}</span>
+                        </div>
                     </div>
                     <label class="ts-switch">
                         <input
@@ -116,8 +107,10 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.mcpPort') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.mcpPortDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.mcpPort') }}</span>
+                            <span class="ts-spec-tag ts-mono">{{ t('settings.specPort') }}</span>
+                        </div>
                         <div *ngIf="portError" class="ts-client-err">{{ portError }}</div>
                     </div>
                     <div class="ts-inline-actions">
@@ -132,7 +125,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         />
                         <button
                             type="button"
-                            class="ts-s-btn ts-s-btn-primary"
+                            class="ts-s-btn"
                             [disabled]="!portChanged"
                             (click)="applyPort()"
                         >
@@ -141,7 +134,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         <button
                             *ngIf="canResetPort"
                             type="button"
-                            class="ts-s-btn"
+                            class="ts-s-btn ts-s-btn-ghost"
                             (click)="resetPort()"
                         >
                             {{ t('common.reset') }}
@@ -149,10 +142,11 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                     </div>
                 </div>
 
-                <div class="ts-spec-row">
+                <div class="ts-spec-row" [title]="t('settings.mcpToolModeDesc')">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.mcpToolMode') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.mcpToolModeDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.mcpToolMode') }}</span>
+                        </div>
                     </div>
                     <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.mcpToolMode')">
                         <label class="ts-seg-opt" [class.is-active]="cfg.mcpToolMode === 'adapter'">
@@ -166,38 +160,55 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                     </div>
                 </div>
 
-                <div class="ts-spec-row">
-                    <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.legacySse') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.legacySseDesc') }}</div>
-                    </div>
-                    <label class="ts-switch">
-                        <input
-                            type="checkbox"
-                            role="switch"
-                            class="ts-switch-input"
-                            [attr.aria-label]="t('settings.legacySse')"
-                            [(ngModel)]="cfg.mcpEnableLegacySse"
-                            (ngModelChange)="save(true)"
-                        />
-                        <span class="ts-switch-track" aria-hidden="true">
-                            <span class="ts-switch-thumb"></span>
-                        </span>
-                    </label>
-                </div>
+                <div class="ts-adv-wrap">
+                    <button
+                        type="button"
+                        class="ts-s-btn ts-s-btn-ghost ts-adv-toggle"
+                        [attr.aria-expanded]="advancedOpen"
+                        (click)="advancedOpen = !advancedOpen"
+                    >
+                        <span>{{ t('settings.advancedToggle') }}</span>
+                        <span class="ts-mono ts-adv-caret">{{ advancedOpen ? '▾' : '▸' }}</span>
+                    </button>
 
-                <div class="ts-spec-row">
-                    <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.authToken') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.authTokenDesc') }}</div>
+                    <div *ngIf="advancedOpen" class="ts-adv-body">
+                        <div class="ts-spec-row">
+                            <div class="ts-spec-key">
+                                <div class="ts-spec-line">
+                                    <span class="ts-spec-label">{{ t('settings.legacySse') }}</span>
+                                    <span class="ts-spec-tag ts-mono">{{ t('settings.specSse') }}</span>
+                                </div>
+                            </div>
+                            <label class="ts-switch">
+                                <input
+                                    type="checkbox"
+                                    role="switch"
+                                    class="ts-switch-input"
+                                    [attr.aria-label]="t('settings.legacySse')"
+                                    [(ngModel)]="cfg.mcpEnableLegacySse"
+                                    (ngModelChange)="save(true)"
+                                />
+                                <span class="ts-switch-track" aria-hidden="true">
+                                    <span class="ts-switch-thumb"></span>
+                                </span>
+                            </label>
+                        </div>
+
+                        <div class="ts-spec-row">
+                            <div class="ts-spec-key">
+                                <div class="ts-spec-line">
+                                    <span class="ts-spec-label">{{ t('settings.authToken') }}</span>
+                                </div>
+                            </div>
+                            <input
+                                type="password"
+                                class="ts-field ts-field-token"
+                                [placeholder]="t('settings.optionalPlaceholder')"
+                                [(ngModel)]="cfg.mcpAuthToken"
+                                (change)="save(true)"
+                            />
+                        </div>
                     </div>
-                    <input
-                        type="password"
-                        class="ts-field ts-field-token"
-                        [placeholder]="t('settings.optionalPlaceholder')"
-                        [(ngModel)]="cfg.mcpAuthToken"
-                        (change)="save(true)"
-                    />
                 </div>
             </section>
 
@@ -214,23 +225,19 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         >
                             {{ batchRegisterButtonLabel }}
                         </button>
-                        <button type="button" class="ts-s-btn" (click)="refreshMcpClients()">
+                        <button type="button" class="ts-s-btn ts-s-btn-ghost" (click)="refreshMcpClients()">
                             {{ t('settings.refreshClients') }}
                         </button>
                     </div>
                 </div>
 
-                <div class="ts-spec-desc ts-sec4-desc">{{ t('settings.sec4Desc') }}</div>
                 <div *ngIf="legacyPluginInstalled" class="ts-warn-bar">{{ t('settings.legacyPluginConflictWarn') }}</div>
 
                 <div class="ts-client-table">
-                    <div *ngFor="let client of mcpClients" class="ts-client-row">
+                    <div *ngFor="let client of mcpClients" class="ts-client-row" [class.is-undetected]="!client.detected">
                         <div class="ts-client-info">
                             <div class="ts-client-title-line">
                                 <span class="ts-space-name">{{ client.name }}</span>
-                                <span class="ts-client-tag ts-mono" [class.is-detected]="client.detected">
-                                    {{ client.detected ? t('settings.clientDetected') : t('settings.clientNotDetected') }}
-                                </span>
                                 <span class="ts-client-state" [ngClass]="clientStateClass(client)">
                                     {{ clientStateLabel(client) }}
                                 </span>
@@ -253,7 +260,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                             <button
                                 *ngIf="client.state !== 'installed'"
                                 type="button"
-                                class="ts-s-btn ts-s-btn-primary"
+                                class="ts-s-btn"
                                 (click)="installOneClient(client)"
                             >
                                 {{ client.state === 'outdated' ? t('settings.clientUpdateBtn') : t('settings.clientInstallBtn') }}
@@ -261,7 +268,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                             <button
                                 *ngIf="client.state === 'installed' || client.state === 'outdated'"
                                 type="button"
-                                class="ts-s-btn ts-s-btn-danger"
+                                class="ts-s-btn ts-s-btn-quiet-danger"
                                 (click)="removeOneClient(client)"
                             >
                                 {{ t('settings.clientRemoveBtn') }}
@@ -273,7 +280,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                 <div class="ts-manual-wrap">
                     <button
                         type="button"
-                        class="ts-s-btn"
+                        class="ts-s-btn ts-s-btn-ghost"
                         (click)="manualSnippetsOpen = !manualSnippetsOpen"
                     >
                         {{ t('settings.manualSnippetsToggle') }}
@@ -348,8 +355,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.approvalMode') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.approvalModeDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.approvalMode') }}</span>
+                        </div>
                     </div>
                     <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.approvalMode')">
                         <label class="ts-seg-opt" [class.is-active]="cfg.approvalMode === 'auto'">
@@ -365,8 +373,10 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row" *ngIf="cfg.approvalMode === 'approve'">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.approvalTimeout') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.approvalTimeoutDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.approvalTimeout') }}</span>
+                            <span class="ts-spec-tag ts-mono">{{ t('settings.specTimeout') }}</span>
+                        </div>
                     </div>
                     <input
                         type="number"
@@ -387,8 +397,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.language') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.languageDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.language') }}</span>
+                        </div>
                     </div>
                     <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.language')">
                         <label class="ts-seg-opt" [class.is-active]="cfg.language === 'auto'">
@@ -409,15 +420,14 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                 <div class="ts-spec-row ts-spec-row-stack">
                     <div class="ts-spec-top-line">
                         <div class="ts-spec-key">
-                            <div class="ts-spec-label">{{ t('settings.customLocale') }}</div>
-                            <div class="ts-spec-desc">{{ t('settings.customLocaleDesc') }}</div>
-                            <div class="ts-theme-meta">
-                                <span class="ts-mono ts-muted">{{ customPatchStatusLabel }}</span>
+                            <div class="ts-spec-line">
+                                <span class="ts-spec-label">{{ t('settings.customLocale') }}</span>
+                                <span class="ts-spec-tag ts-mono">{{ customPatchStatusLabel }}</span>
                             </div>
                         </div>
                         <div class="ts-inline-actions">
-                            <button type="button" class="ts-s-btn" (click)="copyLocaleTemplate()">{{ t('settings.copyTemplate') }}</button>
-                            <label class="ts-s-btn ts-file-btn">
+                            <button type="button" class="ts-s-btn ts-s-btn-ghost" (click)="copyLocaleTemplate()">{{ t('settings.copyTemplate') }}</button>
+                            <label class="ts-s-btn ts-s-btn-ghost ts-file-btn">
                                 <span>{{ t('settings.importJson') }}</span>
                                 <input type="file" accept=".json,application/json" (change)="importLocaleFile($event)" hidden />
                             </label>
@@ -436,7 +446,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         ></textarea>
                         <div *ngIf="customLocaleError" class="ts-error-bar">{{ customLocaleError }}</div>
                         <div class="ts-locale-actions">
-                            <button type="button" class="ts-s-btn ts-s-btn-danger" (click)="resetCustomLocale()">
+                            <button type="button" class="ts-s-btn ts-s-btn-quiet-danger" (click)="resetCustomLocale()">
                                 {{ t('common.reset') }}
                             </button>
                             <button type="button" class="ts-s-btn ts-s-btn-primary" (click)="applyCustomLocale()">
@@ -448,16 +458,17 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.colorSync') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.colorSyncDesc') }}</div>
-                        <div class="ts-theme-meta" *ngIf="cfg.syncColorScheme">
-                            <span class="ts-theme-swatches" *ngIf="activeThemePreview">
-                                <span class="ts-theme-chip" [style.background]="activeThemePreview.canvas"></span>
-                                <span class="ts-theme-chip" [style.background]="activeThemePreview.surface"></span>
-                                <span class="ts-theme-chip" [style.background]="activeThemePreview.ink"></span>
-                                <span class="ts-theme-chip" [style.background]="activeThemePreview.accent"></span>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.colorSync') }}</span>
+                            <span class="ts-theme-inline" *ngIf="cfg.syncColorScheme">
+                                <span class="ts-theme-swatches" *ngIf="activeThemePreview">
+                                    <span class="ts-theme-chip" [style.background]="activeThemePreview.canvas"></span>
+                                    <span class="ts-theme-chip" [style.background]="activeThemePreview.surface"></span>
+                                    <span class="ts-theme-chip" [style.background]="activeThemePreview.ink"></span>
+                                    <span class="ts-theme-chip" [style.background]="activeThemePreview.accent"></span>
+                                </span>
+                                <span class="ts-spec-tag ts-mono">{{ activeSchemeName }}</span>
                             </span>
-                            <span class="ts-mono ts-muted">{{ t('settings.colorSyncApplied', { scheme: activeSchemeName }) }}</span>
                         </div>
                     </div>
                     <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.colorSync')">
@@ -484,8 +495,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.promptCreate') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.promptCreateDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.promptCreate') }}</span>
+                        </div>
                     </div>
                     <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.promptCreate')">
                         <label class="ts-seg-opt" [class.is-active]="!cfg.promptOnSpaceCreate">
@@ -511,8 +523,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.persistSpaces') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.persistSpacesDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.persistSpaces') }}</span>
+                        </div>
                     </div>
                     <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.persistSpaces')">
                         <label class="ts-seg-opt" [class.is-active]="!cfg.persistSpacesOnExit">
@@ -538,8 +551,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.railVisible') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.railVisibleDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.railVisible') }}</span>
+                        </div>
                     </div>
                     <label class="ts-switch">
                         <input
@@ -558,8 +572,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row" *ngIf="cfg.railVisible">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.railPosition') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.railPositionDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.railPosition') }}</span>
+                        </div>
                     </div>
                     <div class="ts-seg-group" role="radiogroup" [attr.aria-label]="t('settings.railPosition')">
                         <label class="ts-seg-opt" [class.is-active]="cfg.railPosition === 'left'">
@@ -581,7 +596,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         [(ngModel)]="newSpaceName"
                         (keydown.enter)="addUserSpace()"
                     />
-                    <button type="button" class="ts-s-btn ts-s-btn-primary" (click)="addUserSpace()">{{ t('common.add') }}</button>
+                    <button type="button" class="ts-s-btn" (click)="addUserSpace()">{{ t('common.add') }}</button>
                 </div>
 
                 <div class="ts-space-table">
@@ -595,7 +610,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         <button
                             *ngIf="space.id !== defaultSpaceId"
                             type="button"
-                            class="ts-s-btn ts-s-btn-danger"
+                            class="ts-s-btn ts-s-btn-quiet-danger"
                             (click)="removeUserSpace(space.id)"
                         >
                             {{ t('common.delete') }}
@@ -612,8 +627,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.activityEnabled') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.activityEnabledDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.activityEnabled') }}</span>
+                        </div>
                     </div>
                     <label class="ts-switch">
                         <input
@@ -632,8 +648,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.activityHud') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.activityHudDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.activityHud') }}</span>
+                        </div>
                     </div>
                     <label class="ts-switch">
                         <input
@@ -652,8 +669,10 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
 
                 <div class="ts-spec-row">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">{{ t('settings.activityRetention') }}</div>
-                        <div class="ts-spec-desc">{{ t('settings.activityRetentionDesc') }}</div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">{{ t('settings.activityRetention') }}</span>
+                            <span class="ts-spec-tag ts-mono">{{ t('settings.specRetention') }}</span>
+                        </div>
                         <div *ngIf="retentionError" class="ts-client-err">{{ retentionError }}</div>
                     </div>
                     <div class="ts-inline-actions">
@@ -679,7 +698,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         />
                         <button
                             type="button"
-                            class="ts-s-btn ts-s-btn-primary"
+                            class="ts-s-btn"
                             [disabled]="!retentionChanged"
                             (click)="applyRetention()"
                         >
@@ -695,12 +714,12 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                             <span class="ts-endpoint-url ts-mono" (click)="copyActivityLogPath()">{{ activityStats.filePath || '-' }}</span>
                         </div>
                         <div class="ts-inline-actions">
-                            <button type="button" class="ts-s-btn" (click)="copyActivityLogPath()">{{ t('settings.copyPath') }}</button>
-                            <button type="button" class="ts-s-btn" (click)="pruneActivityLogs()">{{ t('settings.pruneLogs') }}</button>
+                            <button type="button" class="ts-s-btn ts-s-btn-ghost" (click)="copyActivityLogPath()">{{ t('settings.copyPath') }}</button>
+                            <button type="button" class="ts-s-btn ts-s-btn-ghost" (click)="pruneActivityLogs()">{{ t('settings.pruneLogs') }}</button>
                             <button
                                 *ngIf="!clearLogsConfirming"
                                 type="button"
-                                class="ts-s-btn ts-s-btn-danger"
+                                class="ts-s-btn ts-s-btn-quiet-danger"
                                 (click)="clearLogsConfirming = true"
                             >
                                 {{ t('settings.clearLogs') }}
@@ -716,7 +735,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                             <button
                                 *ngIf="clearLogsConfirming"
                                 type="button"
-                                class="ts-s-btn"
+                                class="ts-s-btn ts-s-btn-ghost"
                                 (click)="clearLogsConfirming = false"
                             >
                                 {{ t('common.cancel') }}
@@ -809,7 +828,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             padding-bottom: 40px;
             display: flex;
             flex-direction: column;
-            gap: 26px;
+            gap: 24px;
             color: var(--ts-ink-primary, #E7EDF3);
             color-scheme: var(--ts-color-scheme, dark);
             font-family: var(--ts-font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Pretendard', system-ui, sans-serif);
@@ -851,13 +870,13 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             display: inline-flex;
             align-items: center;
             gap: 7px;
-            height: 28px;
-            padding: 0 11px;
-            border-radius: 999px;
+            height: 26px;
+            padding: 0 9px;
+            border-radius: 4px;
             border: 1px solid var(--ts-rule, #2C3741);
             background-color: var(--ts-bg-surface, #10161B);
             color: var(--ts-ink-secondary, #9AA8B5);
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: 600;
             white-space: nowrap;
             flex: 0 0 auto;
@@ -935,9 +954,9 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         }
         .ts-endpoint-card {
             margin-top: 10px;
-            padding: 11px 14px;
-            border: 1px solid var(--ts-rule, #2C3741);
-            border-radius: 7px;
+            padding: 10px 12px;
+            border: 1px solid var(--ts-rule-subtle, #1C252D);
+            border-radius: 6px;
             background-color: var(--ts-bg-surface, #10161B);
             display: flex;
             flex-direction: column;
@@ -988,10 +1007,12 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 10px 16px;
+            gap: 8px 16px;
             flex-wrap: wrap;
-            padding: 11px 0;
+            min-height: 38px;
+            padding: 8px 0;
             border-bottom: 1px solid var(--ts-rule-subtle, #1C252D);
+            box-sizing: border-box;
         }
         .ts-spec-row-stack {
             flex-direction: column;
@@ -1002,11 +1023,18 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 10px 16px;
+            gap: 8px 16px;
             flex-wrap: wrap;
         }
         .ts-spec-key {
             flex: 1 1 220px;
+            min-width: 0;
+        }
+        .ts-spec-line {
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            gap: 4px 8px;
             min-width: 0;
         }
         .ts-spec-label {
@@ -1014,10 +1042,44 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             font-weight: 500;
             color: var(--ts-ink-primary, #E7EDF3);
         }
+        .ts-spec-tag {
+            font-size: 11px;
+            color: var(--ts-ink-muted, #6C7B88);
+            white-space: nowrap;
+        }
         .ts-spec-desc {
             margin-top: 2px;
             font-size: 12px;
             color: var(--ts-ink-secondary, #9AA8B5);
+        }
+        .ts-theme-inline {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            vertical-align: middle;
+        }
+        .ts-adv-wrap {
+            padding-top: 6px;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+        }
+        .ts-adv-toggle {
+            gap: 6px;
+            padding-left: 4px;
+            padding-right: 6px;
+            color: var(--ts-ink-secondary, #9AA8B5);
+        }
+        .ts-adv-caret {
+            font-size: 10px;
+            color: var(--ts-ink-muted, #6C7B88);
+        }
+        .ts-adv-body {
+            width: 100%;
+            margin-top: 2px;
+            padding-left: 10px;
+            border-left: 1px solid var(--ts-rule-subtle, #1C252D);
+            box-sizing: border-box;
         }
         .ts-theme-meta {
             margin-top: 6px;
@@ -1142,7 +1204,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             flex: 0 0 auto;
             max-width: 100%;
             border: 1px solid var(--ts-rule, #2C3741);
-            border-radius: 6px;
+            border-radius: 4px;
             background-color: var(--ts-bg-deep, #070B0E);
             box-sizing: border-box;
         }
@@ -1191,13 +1253,13 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             z-index: 1;
         }
         .ts-field {
-            height: 30px;
-            padding: 0 10px;
-            border-radius: 5px;
-            border: 1px solid color-mix(in srgb, var(--ts-input-border, #6B7B89) 75%, var(--ts-rule, #2C3741));
+            height: 28px;
+            padding: 0 9px;
+            border-radius: 4px;
+            border: 1px solid color-mix(in srgb, var(--ts-input-border, #6B7B89) 55%, var(--ts-rule, #2C3741));
             background-color: var(--ts-bg-surface, #10161B);
             color: var(--ts-ink-primary, #E7EDF3);
-            font-size: 12.5px;
+            font-size: 12px;
             outline: none;
             box-sizing: border-box;
             max-width: 100%;
@@ -1214,13 +1276,13 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            height: 28px;
-            padding: 0 10px;
-            border-radius: 5px;
+            height: 26px;
+            padding: 0 9px;
+            border-radius: 4px;
             border: 1px solid var(--ts-rule, #2C3741);
             background-color: var(--ts-bg-surface, #10161B);
             color: var(--ts-ink-primary, #E7EDF3);
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: 500;
             line-height: 1;
             cursor: pointer;
@@ -1231,6 +1293,16 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         .ts-s-btn:hover {
             background-color: var(--ts-bg-elevated, #151C23);
             border-color: var(--ts-input-border, #6B7B89);
+        }
+        .ts-s-btn-ghost {
+            background-color: transparent;
+            border-color: transparent;
+            color: var(--ts-ink-secondary, #9AA8B5);
+        }
+        .ts-s-btn-ghost:hover {
+            background-color: color-mix(in srgb, var(--ts-ink-primary, #E7EDF3) 7%, transparent);
+            border-color: transparent;
+            color: var(--ts-ink-primary, #E7EDF3);
         }
         .ts-s-btn-primary {
             background-color: var(--ts-btn-primary-bg, #162736);
@@ -1249,6 +1321,17 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
         .ts-s-btn-danger:hover {
             background-color: var(--ts-btn-danger-hover, #381C1E);
             border-color: var(--ts-state-err, #FF827B);
+        }
+        .ts-s-btn-quiet-danger {
+            background-color: transparent;
+            border-color: transparent;
+            color: var(--ts-ink-muted, #6C7B88);
+        }
+        .ts-s-btn-quiet-danger:hover,
+        .ts-s-btn-quiet-danger:focus-visible {
+            background-color: var(--ts-btn-danger-bg, #2A1617);
+            border-color: color-mix(in srgb, var(--ts-state-err, #FF827B) 68%, var(--ts-rule, #2C3741));
+            color: var(--ts-state-err, #FF827B);
         }
         .ts-s-btn-warn {
             background-color: var(--ts-btn-warn-bg, #2A2112);
@@ -1276,8 +1359,11 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             justify-content: space-between;
             gap: 8px 12px;
             flex-wrap: wrap;
-            padding: 10px 0;
+            padding: 8px 0;
             border-bottom: 1px solid var(--ts-rule-subtle, #1C252D);
+        }
+        .ts-client-row.is-undetected {
+            opacity: 0.68;
         }
         .ts-client-info {
             flex: 1 1 220px;
@@ -1615,7 +1701,7 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             white-space: nowrap;
             flex: 0 0 auto;
         }
-        .ts-history-badge.is-ok { color: color-mix(in srgb, var(--ts-state-ok, #76C9A1) 88%, var(--ts-ink-secondary, #9AA8B5)); border-color: color-mix(in srgb, var(--ts-state-ok, #76C9A1) 24%, var(--ts-rule-subtle, #1C252D)); }
+        .ts-history-badge.is-ok { display: none; }
         .ts-history-badge.is-err { color: var(--ts-state-err, #FF827B); border-color: color-mix(in srgb, var(--ts-state-err, #FF827B) 45%, var(--ts-rule, #2C3741)); background-color: color-mix(in srgb, var(--ts-state-err, #FF827B) 10%, transparent); }
         .ts-history-badge.is-warn { color: var(--ts-state-wait, #F4BA59); border-color: color-mix(in srgb, var(--ts-state-wait, #F4BA59) 42%, var(--ts-rule, #2C3741)); }
         .ts-history-badge.is-run { color: var(--ts-state-run, #75CDF2); border-color: color-mix(in srgb, var(--ts-state-run, #75CDF2) 42%, var(--ts-rule, #2C3741)); }
@@ -1711,6 +1797,7 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     mcpClients: McpClientStatus[] = []
     legacyPluginInstalled = false
     manualSnippetsOpen = false
+    advancedOpen = false
 
     private readonly subs = new Subscription()
     private unsubMcp: (() => void) | null = null
@@ -1729,6 +1816,7 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
         this.portDraft = String(this.cfg.mcpPort)
         this.retentionDraft = String(this.cfg.activityRetentionDays)
         this.customLocaleDraft = this.cfg.customLocaleJson
+        this.advancedOpen = Boolean(this.cfg.mcpEnableLegacySse || this.cfg.mcpAuthToken.trim().length > 0)
         this.mcpStatus = this.bridge.mcpServer.getStatus()
         this.activityStats = this.bridge.getActivityLogStats()
         this.refreshThemeSummary()

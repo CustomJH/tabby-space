@@ -1,13 +1,18 @@
 import { ActivityLogStore } from '../core/activityLog'
 import { TranslateFn } from '../i18n'
 import {
-    ActivityActionKind,
     ActivityLogEntry,
     ActivitySpaceSummary,
     ActivityStatus,
     SpaceRecord,
 } from '../types'
-import { createHistorySvg, wrapSvgIcon } from './icons'
+import {
+    createActionKindSvg,
+    createChevronSvg,
+    createCloseSvg,
+    createHistorySvg,
+    wrapSvgIcon,
+} from './icons'
 
 export type TimelineScope = 'space' | 'all'
 export type TimelineFilter = 'all' | 'actions' | 'sftp' | 'errors'
@@ -188,13 +193,6 @@ function splitPathParts (rawPath: string): { dir: string, name: string } {
     return { dir: rawPath.slice(0, idx + 1), name: rawPath.slice(idx + 1) }
 }
 
-function pathGlyph (entry: ActivityLogEntry): string {
-    if (entry.actionKind === 'sftp_transfer') {
-        return entry.tool === 'sftp_download' ? '↓ ' : '↑ '
-    }
-    return entry.tool === 'sftp_write' ? '✎ ' : '≡ '
-}
-
 export interface AgentHudCallbacks {
     onOpenTimeline: (spaceId: string, entryId?: string) => void
 }
@@ -230,7 +228,7 @@ export function formatTimestampFull (timestamp: number): string {
 
 export function formatDurationCompact (durationMs: number | null | undefined): string {
     if (durationMs === null || durationMs === undefined || !Number.isFinite(durationMs)) {
-        return '—'
+        return '-'
     }
     if (durationMs < 1000) {
         return `${Math.max(0, Math.round(durationMs))}ms`
@@ -310,22 +308,6 @@ export function getActionModeLabel (entry: ActivityLogEntry, t: TranslateFn): st
         return t('hud.modeApproval')
     }
     return t('hud.modeSpace')
-}
-
-function getActionGlyph (actionKind: ActivityActionKind, tool: string): string {
-    switch (actionKind) {
-        case 'exec': return '>_ '
-        case 'input': return '⌨ '
-        case 'signal': return '■ '
-        case 'read': return '⌕ '
-        case 'wait': return '◎ '
-        case 'sftp_transfer': return tool === 'sftp_download' ? '↓ ' : '↑ '
-        case 'sftp_file': return tool === 'sftp_write' ? '✎ ' : '≡ '
-        case 'session': return '↻ '
-        case 'tab': return '◫ '
-        case 'approval': return '▲ '
-        default: return '○ '
-    }
 }
 
 function statusClass (status: ActivityStatus): string {
@@ -467,7 +449,10 @@ export class AgentManipulationHudController {
         dot.className = `ts-hud-dot ${statusClass(latest.status)}`
         const mode = document.createElement('span')
         mode.className = 'ts-hud-pill-mode'
-        mode.textContent = `${getActionGlyph(latest.actionKind, latest.tool)}${getActionModeLabel(latest, t)}`
+        mode.appendChild(wrapSvgIcon(createActionKindSvg(latest.actionKind, latest.tool)))
+        const modeText = document.createElement('span')
+        modeText.textContent = getActionModeLabel(latest, t)
+        mode.appendChild(modeText)
 
         const metric = document.createElement('span')
         metric.className = 'ts-hud-timer ts-mono'
@@ -502,7 +487,10 @@ export class AgentManipulationHudController {
         dot.className = `ts-hud-dot ${statusClass(latest.status)}`
         const mode = document.createElement('span')
         mode.className = 'ts-hud-mode'
-        mode.textContent = `${getActionGlyph(latest.actionKind, latest.tool)}${getActionModeLabel(latest, t)}`
+        mode.appendChild(wrapSvgIcon(createActionKindSvg(latest.actionKind, latest.tool)))
+        const modeText = document.createElement('span')
+        modeText.textContent = getActionModeLabel(latest, t)
+        mode.appendChild(modeText)
         left.append(dot, mode)
 
         if (latest.tabLabel || latest.target) {
@@ -975,8 +963,8 @@ export class AgentTimelineDrawerController {
         titleWrap.append(title, count)
         const closeBtn = document.createElement('button')
         closeBtn.type = 'button'
-        closeBtn.className = 'ts-btn ts-tl-close'
-        closeBtn.textContent = '×'
+        closeBtn.className = 'ts-btn ts-btn-ghost ts-tl-close'
+        closeBtn.appendChild(wrapSvgIcon(createCloseSvg()))
         closeBtn.setAttribute('aria-label', t('common.close'))
         closeBtn.addEventListener('click', () => this.callbacks.onClose())
         head.append(titleWrap, closeBtn)
@@ -1011,7 +999,7 @@ export class AgentTimelineDrawerController {
 
         const groupToggleBtn = document.createElement('button')
         groupToggleBtn.type = 'button'
-        groupToggleBtn.className = 'ts-btn ts-tl-group-toggle'
+        groupToggleBtn.className = 'ts-btn ts-btn-ghost ts-tl-group-toggle'
         groupToggleBtn.addEventListener('click', () => {
             this.groupBursts = !this.groupBursts
             this.lastRenderKey = ''
@@ -1074,7 +1062,7 @@ export class AgentTimelineDrawerController {
         }
         const jumpTopBtn = document.createElement('button')
         jumpTopBtn.type = 'button'
-        jumpTopBtn.className = 'ts-btn ts-tl-jump-top'
+        jumpTopBtn.className = 'ts-btn ts-btn-ghost ts-tl-jump-top'
         jumpTopBtn.style.display = 'none'
         jumpTopBtn.addEventListener('click', () => {
             this.listEl?.scrollTo({ top: 0, behavior: 'smooth' })
@@ -1142,7 +1130,9 @@ export class AgentTimelineDrawerController {
             this.searchClearBtn.title = t('timeline.clearSearch')
         }
         if (this.jumpTopBtn) {
-            this.jumpTopBtn.textContent = t('timeline.jumpLatest')
+            const label = document.createElement('span')
+            label.textContent = t('timeline.jumpLatest')
+            this.jumpTopBtn.replaceChildren(wrapSvgIcon(createChevronSvg('up')), label)
             this.jumpTopBtn.title = t('timeline.jumpLatestTitle')
         }
         if (this.spaceSelectEl) {
@@ -1401,26 +1391,37 @@ export class AgentTimelineDrawerController {
             nodes.push(outLine)
         }
 
-        const meta = document.createElement('div')
-        meta.className = 'ts-tl-row-meta ts-mono'
-        const spaceTag = document.createElement('span')
-        spaceTag.textContent = isLiveSpace
-            ? entry.spaceName
-            : `${entry.spaceName} [${t('timeline.spaceClosedTag')}]`
-        meta.appendChild(spaceTag)
+        const metaParts: HTMLElement[] = []
+        if (this.scope === 'all') {
+            const spaceTag = document.createElement('span')
+            spaceTag.textContent = isLiveSpace
+                ? entry.spaceName
+                : `${entry.spaceName} [${t('timeline.spaceClosedTag')}]`
+            metaParts.push(spaceTag)
+        }
         if (entry.tabLabel) {
-            const sep = document.createElement('span')
-            sep.className = 'ts-tl-meta-sep'
-            sep.textContent = '·'
+            if (metaParts.length > 0) {
+                const sep = document.createElement('span')
+                sep.className = 'ts-tl-meta-sep'
+                sep.textContent = '·'
+                metaParts.push(sep)
+            }
             const tabEl = document.createElement('span')
             tabEl.textContent = entry.target ? `${entry.tabLabel} · ${entry.target}` : entry.tabLabel
-            meta.append(sep, tabEl)
+            metaParts.push(tabEl)
         }
-        const toolTag = document.createElement('span')
-        toolTag.className = 'ts-tl-meta-tool'
-        toolTag.textContent = entry.tool
-        meta.appendChild(toolTag)
-        nodes.push(meta)
+        if (this.scope === 'all') {
+            const toolTag = document.createElement('span')
+            toolTag.className = 'ts-tl-meta-tool'
+            toolTag.textContent = entry.tool
+            metaParts.push(toolTag)
+        }
+        if (metaParts.length > 0) {
+            const meta = document.createElement('div')
+            meta.className = 'ts-tl-row-meta ts-mono'
+            meta.append(...metaParts)
+            nodes.push(meta)
+        }
 
         btn.append(...nodes)
         wrap.appendChild(btn)
@@ -1449,7 +1450,7 @@ export class AgentTimelineDrawerController {
         if ((entry.actionKind === 'sftp_transfer' || entry.actionKind === 'sftp_file') && entry.path) {
             const glyph = document.createElement('span')
             glyph.className = 'ts-tl-path-glyph'
-            glyph.textContent = pathGlyph(entry)
+            glyph.appendChild(wrapSvgIcon(createActionKindSvg(entry.actionKind, entry.tool)))
             const pathWrap = document.createElement('span')
             pathWrap.className = 'ts-tl-path-wrap'
             const { dir, name } = splitPathParts(entry.path)

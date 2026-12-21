@@ -39,6 +39,7 @@ export class SpaceHomeController {
     private defaultBtnEl: HTMLButtonElement | null = null
     private moreBtnEl: HTMLButtonElement | null = null
     private pickerItemEl: HTMLButtonElement | null = null
+    private registerAiItemEl: HTMLButtonElement | null = null
     private createItemEl: HTMLButtonElement | null = null
     private tableHeadCells: HTMLSpanElement[] = []
     private menuPopEl: HTMLDivElement | null = null
@@ -307,14 +308,19 @@ export class SpaceHomeController {
             this.setMenuOpen(false)
             void this.bridge.openProfileSelectorInActiveSpace()
         })
+        const registerAiItem = createMenuItem(this.bridge.t('overview.menuRegisterAi'), () => {
+            this.setMenuOpen(false)
+            this.triggerRegisterAi()
+        })
         const createItem = createMenuItem(this.bridge.t('home.createSpace'), () => {
             this.setMenuOpen(false)
             this.callbacks.onCreateSpace()
         })
         this.pickerItemEl = pickerItem
+        this.registerAiItemEl = registerAiItem
         this.createItemEl = createItem
 
-        pop.append(pickerItem, createItem)
+        pop.append(pickerItem, registerAiItem, createItem)
         this.menuPopEl = pop
         wrap.append(toggleBtn, pop)
         return wrap
@@ -368,6 +374,7 @@ export class SpaceHomeController {
         if (this.clearBtnEl) this.clearBtnEl.textContent = t('common.clear')
         if (this.moreBtnEl) this.moreBtnEl.textContent = t('common.more')
         if (this.pickerItemEl) this.pickerItemEl.textContent = t('home.openProfilePicker')
+        if (this.registerAiItemEl) this.registerAiItemEl.textContent = t('overview.menuRegisterAi')
         if (this.createItemEl) this.createItemEl.textContent = t('home.createSpace')
         this.listEl?.setAttribute('aria-label', t('home.listAria'))
         const colLabels = [t('home.colName'), t('home.colType'), t('home.colTarget'), t('home.colGroup')]
@@ -494,7 +501,6 @@ export class SpaceHomeController {
         right.className = 'ts-home-telemetry'
         right.append(
             this.buildMcpStatus(this.mcpStatus),
-            this.buildRegisterAiButton(),
             this.buildOverviewButton(this.snapshot.spaces.length),
         )
         this.headerEl.replaceChildren(left, right)
@@ -522,30 +528,20 @@ export class SpaceHomeController {
         return el
     }
 
-    private buildRegisterAiButton (): HTMLButtonElement {
-        const btn = document.createElement('button')
-        btn.type = 'button'
-        btn.className = this.aiSynced ? 'ts-btn ts-ai-sync-btn is-synced' : 'ts-btn ts-ai-sync-btn'
-        btn.title = this.bridge.t('mcp.registerAiTitle')
-        btn.textContent = this.aiSynced
-            ? this.bridge.t('mcp.registerAiDone')
-            : this.bridge.t('mcp.registerAiBtn')
-        btn.addEventListener('click', () => this.triggerRegisterAi())
-        return btn
-    }
-
     private triggerRegisterAi (): void {
         const res = this.bridge.registerAllDetectedAiClients()
         if (res.installed.length > 0 && res.failed.length === 0) {
             this.aiSynced = true
-            this.renderHeader()
+            if (this.registerAiItemEl) {
+                this.registerAiItemEl.textContent = this.bridge.t('mcp.registerAiDone')
+            }
             if (this.aiSyncTimer) {
                 clearTimeout(this.aiSyncTimer)
             }
             this.aiSyncTimer = setTimeout(() => {
                 this.aiSynced = false
-                if (this.visible) {
-                    this.renderHeader()
+                if (this.registerAiItemEl) {
+                    this.registerAiItemEl.textContent = this.bridge.t('overview.menuRegisterAi')
                 }
             }, 1800)
         }

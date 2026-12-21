@@ -35,7 +35,7 @@ AI agents run shell, SSH, and SFTP operations inside dedicated `Agent Spaces` wi
 - A theme-aware WebGL perimeter aurora (`pointer-events: none`) intensifies during active runs, turns amber when delegated to the user, turns off during user takeover, and respects both OS `prefers-reduced-motion` and Tabby's `no-animations` setting.
 - While an `Agent Space` is under AI control, stray keyboard input, paste, hotkeys, and tab-close controls are locked so accidental typing does not corrupt running commands. Click `Take control` (`직접 제어`) to unlock full user control immediately.
 - When the agent needs human intervention (such as SSH 2FA or `sudo` passwords), it calls `space_hand_off`, waits for confirmation, and resumes with `space_take_over`.
-- The bottom **Manipulation HUD** displays the active command (`$ terraform plan -out=tfplan`), inline keycap signals (`Ctrl+C`, `Enter`), elapsed timing, and SFTP upload/download progress.
+- The bottom-right **Manipulation HUD** displays the active command (`$ terraform plan -out=tfplan`), inline keycap signals (`Ctrl+C`, `Enter`), elapsed timing, and SFTP upload/download progress.
 
 ### Activity Timeline and 7-Day Local Audit Log
 
@@ -43,7 +43,7 @@ Click the history button (`History N` / `기록 N`) in the Agent Bar, Overview, 
 
 ![Activity Timeline Drawer with burst grouping, filter counters, and command details](docs/assets/timeline-drawer.png)
 
-- **Primary-first cards**: Each row surfaces the `$ command`, directory plus highlighted basename for file operations, inline keycaps for keyboard signals, semantic action pills, quiet `OK` labels, and `RUN` / `ERR` / `WARN` badges.
+- **Primary-first log stream**: Each hairline row surfaces the `$ command`, directory plus highlighted basename for file operations, inline keycaps for keyboard signals, crisp stroke action icons, and `RUN` / `ERR` / `WARN` badges while keeping `OK` entries quiet.
 - **Burst grouping**: Consecutive successful `sftp_*` or buffer-read operations collapse into `×N` burst groups (toggleable anytime), while commands and errors stay flat and visible.
 - **Independent scrolling**: Scroll via mouse wheel, trackpad, or keyboard (`ArrowUp` / `ArrowDown` / `PageUp` / `PageDown` / `Home` / `End`) without leaking keystrokes into the locked SSH terminal view. Sticky date headers, live filter counts (`All / Ops / Files / Errors`), search clear (`×`), and a `Top` jump button keep long sessions readable.
 - **Closed-space retention**: Activity history is stored locally as `0600` JSONL (`activity-log.jsonl` inside Tabby's data directory) with configurable retention (default **7 days**), periodic compaction, and startup recovery that marks interrupted `running` entries as `cancelled`. Disabling persistent logging keeps the in-memory Manipulation HUD active.
@@ -86,7 +86,7 @@ Open `Settings -> Spaces & MCP` to manage the loopback server port, tool exposur
   - `tab_adopt` on user-origin tabs or user-controlled spaces,
   - `space_take_over` on user-controlled spaces,
   - `space_select` or `tab_select` (`focusWindow: true`) switching away from your active space,
-  - `quick_connect` opening an ad-hoc SSH/Telnet/Socket connection to an unconfigured host,
+  - `quick_connect` to an unconfigured host (saved Tabby profiles follow the space's `auto`/`approve` policy),
   - SFTP operations targeting sensitive **local** paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials`, shell RC/profile files, `~/Library/LaunchAgents`, `~/Library/Keychains`, `/etc/`, `/root/`, `/private/var/root/`, `.env` and `.env.*` excluding `.env.example`/`.sample`/`.template`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `id_rsa*`, `id_ed25519*`, `authorized_keys`),
   - SFTP operations targeting sensitive **remote** paths (`/.ssh/`, `authorized_keys`, `id_*`, `.env` / `.env.*` except examples, `*.pem`, `*.key`, `/etc/shadow`, `/etc/gshadow`, `/etc/passwd`, `/etc/sudoers*`, `/etc/ssh`, `/etc/pam.d`, `/etc/cron*`, `/etc/systemd`, `/root/.ssh`),
   - `sftp_chmod` requesting SUID (`4xxx`), SGID (`2xxx`), or world-writable (`xx2`) bits.
@@ -133,7 +133,7 @@ npm run install:tabby
 
 **Streamable HTTP (Recommended):** `http://127.0.0.1:14232/space`
 
-Open `Settings -> Spaces & MCP -> 2. MCP Client Connect & Auto-Install` to detect and register supported clients with one click:
+Open `Settings -> Spaces & MCP -> Client Connections` to detect and register supported clients with one click:
 - `~/.claude.json` (CLI JSON)
 - `~/.codex/config.toml` (TOML)
 - `~/.gemini/config/mcp_config.json` (JSON)
@@ -172,7 +172,7 @@ By default, `tools/list` exposes a single `tabby_space` adapter (`{ "action": "<
 ## Development, Media Generation, and Verification
 
 ```bash
-npm run check                        # tsc --noEmit + 73 unit tests + production webpack bundle
+npm run check                        # tsc --noEmit + 76 unit tests + production webpack bundle
 npm run audit:layout                 # headless KO/EN layout audit across 58 checks
 npm run audit:layout -- --screenshots # save rendered UI screenshots under dist/.audit/shots
 npm run verify:design                # Forseti v10 (edge/layout/preference/motion), freyja-gate, slop, freyja-demo, asgard-arch
@@ -215,7 +215,7 @@ Tabby 터미널에 사용자 다중 스페이스, AI 작업 타임라인, 내장
 
 - AI 제어 중에는 터미널 키보드 입력, 붙여넣기, 단축키, 탭 닫기가 잠겨 오입력을 방지합니다. 사용자가 `직접 제어`를 누르면 즉시 제어권이 돌아옵니다.
 - 2FA나 `sudo` 비밀번호처럼 사람 개입이 필요한 단계에서는 `space_hand_off`로 사용자에게 넘긴 뒤 완료 후 `space_take_over`로 이어받습니다.
-- 하단 **조작 HUD**에는 지금 실행 중인 명령(`$ terraform plan -out=tfplan`), 전송한 키캡(`Ctrl+C`, `Enter`), 경과 시간, SFTP 업로드·다운로드 진행률이 표시됩니다.
+- 우측 하단 **조작 HUD**에는 지금 실행 중인 명령(`$ terraform plan -out=tfplan`), 전송한 키캡(`Ctrl+C`, `Enter`), 경과 시간, SFTP 업로드·다운로드 진행률이 표시됩니다.
 
 #### 3. 활동 타임라인 드로어 및 7일 로컬 감사 로그
 
@@ -223,7 +223,7 @@ Tabby 터미널에 사용자 다중 스페이스, AI 작업 타임라인, 내장
 
 ![활동 타임라인 드로어 화면](docs/assets/timeline-drawer.png)
 
-- **핵심 정보 우선 카드**: 각 항목은 `$ 명령어`, 파일 경로(디렉터리 + 파일명 강조), 인라인 키캡, 의미별 배지로 구성되며 정상(`OK`) 상태는 차분하게, 실행 중(`RUN`)과 오류(`ERR`)는 뚜렷하게 구분됩니다.
+- **핵심 정보 우선 로그 스트림**: 각 행은 `$ 명령어`, 파일 경로(디렉터리 + 파일명 강조), 인라인 키캡, 선명한 선형 동작 아이콘으로 구성되며 정상 항목은 배지를 숨겨 차분하게 두고 실행 중(`RUN`)과 오류(`ERR`)만 또렷하게 강조합니다.
 - **연속 작업 묶음**: 연속된 정상 SFTP 작업이나 버퍼 읽기를 `×N` 그룹으로 접어 보여 주며(`연속 묶음` 토글 지원), 명령 실행과 오류는 항상 펼쳐진 상태로 유지됩니다.
 - **독립 스크롤과 키보드 탐색**: 마우스 휠, 트랙패드, 방향키·`PageUp`/`PageDown`/`Home`/`End` 스크롤이 AI 잠금 터미널로 새지 않고 타임라인 안에서만 동작합니다. 날짜 고정 헤더, 실시간 필터 건수(`전체 / 조작 / 파일 / 오류`), 검색어 지우기(`×`), 상단 이동 버튼을 제공합니다.
 - **7일 로컬 `0600` JSONL 보관**: 작업 기록은 Tabby 데이터 디렉터리의 `activity-log.jsonl`에 기본 7일간 보관되며 스페이스를 닫거나 Tabby를 재시작해도 유지됩니다. 기록 저장을 꺼도 메모리 기반 조작 HUD는 계속 동작합니다.
@@ -248,7 +248,7 @@ Tabby 터미널에 사용자 다중 스페이스, AI 작업 타임라인, 내장
 | --- | --- |
 | 1. 클라이언트 설정 보호 (`clientInstaller.ts`) | 심링크 설정 파일 덮어쓰기 거부(`lstatSync`), `flag: 'wx'` 원자적 임시 파일 쓰기, 인증 토큰 포함 시 `0700` 디렉터리 및 `0600` 권한 적용 |
 | 2. 루프백 MCP 경계 (`httpServer.ts`) | `127.0.0.1` 전용 바인딩, raw `Host` 헤더 단일성 및 DNS 리바인딩 검증, `Origin`의 빈 값·`null`·비루프백·userinfo 위조 차단, `application/json` 검사, SHA-256 `timingSafeEqual` Bearer 인증, `nosniff`·`no-store`, `4 MiB` 본문 상한, `15s` `headersTimeout`, `GET`/`POST` 합산 최대 `256` 세션 상한 |
-| 3. 필수 사용자 승인 게이트 (`bridgeHelpers.ts`, `tabbyBridge.ts`) | `auto` 모드에서도 사용자 탭 편입(`tab_adopt`), 사용자 제어 스페이스 인계(`space_take_over`), 화면 전환(`space_select`/`tab_select`), 비등록 호스트 연결(`quick_connect`), 민감 로컬·원격 SFTP 경로(`.ssh`, `.aws`, `.gnupg`, `.kube`, `.env*`, `*.pem`, `*.key`, `/etc/shadow`, `/etc/sudoers*`, `/etc/cron*`, `/private/var/root/`, `authorized_keys` 등), 위험한 `sftp_chmod`(SUID `4xxx`, SGID `2xxx`, 기타 쓰기 `xx2`)는 반드시 Tabby UI 승인을 요구 |
+| 3. 필수 사용자 승인 게이트 (`bridgeHelpers.ts`, `tabbyBridge.ts`) | `auto` 모드에서도 사용자 탭 편입(`tab_adopt`), 사용자 제어 스페이스 인계(`space_take_over`), 화면 전환(`space_select`/`tab_select`), 비등록 호스트로의 `quick_connect`(저장된 Tabby 프로필은 스페이스의 `auto`/`approve` 정책을 따름), 민감 로컬·원격 SFTP 경로(`.ssh`, `.aws`, `.gnupg`, `.kube`, `.env*`, `*.pem`, `*.key`, `/etc/shadow`, `/etc/sudoers*`, `/etc/cron*`, `/private/var/root/`, `authorized_keys` 등), 위험한 `sftp_chmod`(SUID `4xxx`, SGID `2xxx`, 기타 쓰기 `xx2`)는 반드시 Tabby UI 승인을 요구 |
 | 4. SFTP·SSH·감사 로그 (`sftpOperations.ts`, `activityLog.ts`) | 절대 경로 필수, Windows UNC/SMB 공유 및 `/dev`·`/proc`·`/sys`·`/System/Volumes/Data` 차단, Tabby 설정·플러그인(`config.yaml`, `plugins/`, `tabby-space/`, NTFS ADS·trailing dot 변형 포함) 자가 수정 차단, `lstat`+`realpath` 심링크 거부, 업로드 시 `O_RDONLY \| O_NOFOLLOW \| O_NONBLOCK` + `fh.stat().isFile()` 검증, 다운로드 `wx` `0600` 원자적 임시 파일 및 이름 변경 직전 재검증, `sftp_read`/`sftp_write` `4 MiB` 상한(선형 base64 검증), 원격 `..` 탐색·`/` 변경 차단, `quick_connect`의 `-oProxyCommand` 플래그·포트 범위·제어문자·평문 `user:<secret>@host` 차단, 로그 저장 전 비밀값·URI 자격 증명·CLI 플래그·개인키 블록 자동 마스킹, `0600` 심링크 거부 JSONL 로그 |
 
 ### 설치 및 실행

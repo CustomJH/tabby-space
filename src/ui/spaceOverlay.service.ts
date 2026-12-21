@@ -19,7 +19,14 @@ import {
 import { TABBY_SPACE_CSS, TABBY_SPACE_STYLE_ID } from './styles'
 import { SpaceHomeController } from './spaceHome'
 import { renderTopTriggerButton, SpaceOverviewController } from './spacePopover'
-import { createCheckSvg, createHistorySvg, wrapSvgIcon } from './icons'
+import {
+    createCheckSvg,
+    createHistorySvg,
+    createPulseSvg,
+    createTerminalPromptSvg,
+    createWarnTriangleSvg,
+    wrapSvgIcon,
+} from './icons'
 import { TranslateFn } from '../i18n'
 import {
     buildThemeOverrideCss,
@@ -38,6 +45,7 @@ interface ApprovalNodeRefs {
     timerEl: HTMLSpanElement
     fillEl: HTMLDivElement
     localeKey: string
+    showAllowSpace: boolean
 }
 
 interface RailButtonRefs {
@@ -917,15 +925,11 @@ export class SpaceOverlayService implements OnDestroy {
             refs.btn.title = nextTitle
         }
 
-        const nextCode = isDelegated ? `▲ ${space.icon}` : space.icon
+        const nextCode = space.icon
         if (refs.code.textContent !== nextCode) {
             refs.code.textContent = nextCode
         }
-        if (isDelegated) {
-            if (refs.dot.parentElement === refs.head) {
-                refs.dot.remove()
-            }
-        } else if (refs.dot.parentElement !== refs.head) {
+        if (refs.dot.parentElement !== refs.head) {
             refs.head.insertBefore(refs.dot, refs.code)
         }
 
@@ -1084,7 +1088,16 @@ export class SpaceOverlayService implements OnDestroy {
 
         const state = document.createElement('span')
         state.className = 'ts-agent-bar-state'
-        state.textContent = describeAgentBarState(active, this.bridge.t.bind(this.bridge))
+        if (active.ownership === 'agentDelegatedToUser') {
+            state.appendChild(wrapSvgIcon(createWarnTriangleSvg()))
+        } else if (active.ownership !== 'user' && active.activity.busy) {
+            state.appendChild(wrapSvgIcon(createPulseSvg()))
+        } else if (active.ownership !== 'user') {
+            state.appendChild(wrapSvgIcon(createTerminalPromptSvg()))
+        }
+        const stateText = document.createElement('span')
+        stateText.textContent = describeAgentBarState(active, this.bridge.t.bind(this.bridge))
+        state.appendChild(stateText)
 
         left.append(accent, name, state)
         return left
@@ -1111,7 +1124,7 @@ export class SpaceOverlayService implements OnDestroy {
                 btn.addEventListener('click', () => this.openTimeline('space', active.id, latest.id))
                 center.appendChild(btn)
             } else {
-                center.textContent = t('agent.takeoverHint')
+                center.textContent = ''
             }
         }
         return center
@@ -1125,7 +1138,9 @@ export class SpaceOverlayService implements OnDestroy {
         const count = this.bridge.activityLog?.countForSpace(active.id) ?? 0
         const logBtn = document.createElement('button')
         logBtn.type = 'button'
-        logBtn.className = this.timelineOpen ? 'ts-btn ts-btn-primary ts-agent-bar-log-btn' : 'ts-btn ts-agent-bar-log-btn'
+        logBtn.className = this.timelineOpen
+            ? 'ts-btn ts-btn-primary ts-agent-bar-log-btn'
+            : 'ts-btn ts-btn-ghost ts-agent-bar-log-btn'
         logBtn.title = t('timeline.btnTitle')
         logBtn.appendChild(wrapSvgIcon(createHistorySvg()))
         const logLabel = document.createElement('span')
@@ -1143,7 +1158,9 @@ export class SpaceOverlayService implements OnDestroy {
         const effectiveApproval = this.bridge.getEffectiveApprovalMode(active)
         const modeBtn = document.createElement('button')
         modeBtn.type = 'button'
-        modeBtn.className = effectiveApproval === 'approve' ? 'ts-btn ts-btn-warn' : 'ts-btn'
+        modeBtn.className = effectiveApproval === 'approve'
+            ? 'ts-btn ts-btn-latch is-approve'
+            : 'ts-btn ts-btn-latch is-auto'
         modeBtn.textContent = effectiveApproval === 'approve'
             ? t('agent.spaceApprovalApprove')
             : t('agent.spaceApprovalAuto')
@@ -1209,8 +1226,9 @@ export class SpaceOverlayService implements OnDestroy {
         const now = Date.now()
         const localeKey = `${this.bridge.getResolvedLanguage()}:${this.bridge.getConfig().customLocaleJson}`
         for (const req of this.latestApprovals) {
+            const showAllowSpace = this.shouldShowAllowSpace(req)
             let refs = this.approvalNodes.get(req.id)
-            if (refs && refs.localeKey !== localeKey) {
+            if (refs && (refs.localeKey !== localeKey || refs.showAllowSpace !== showAllowSpace)) {
                 refs.card.remove()
                 this.approvalNodes.delete(req.id)
                 refs = undefined
@@ -1222,6 +1240,12 @@ export class SpaceOverlayService implements OnDestroy {
             }
             this.updateApprovalCountdown(refs, req, now)
         }
+    }
+
+    private shouldShowAllowSpace (req: ApprovalRequestInfo): boolean {
+        const targetSpace = this.latestSnapshot.spaces.find(s => s.id === req.spaceId)
+        const alreadyAuto = targetSpace ? this.bridge.getEffectiveApprovalMode(targetSpace) === 'auto' : false
+        return !req.mandatory && !alreadyAuto
     }
 
     private syncOtherSpaceApprovalBanner (stack: HTMLElement): void {
@@ -1254,13 +1278,14 @@ export class SpaceOverlayService implements OnDestroy {
 
         const meta = document.createElement('div')
         meta.className = 'ts-approval-meta'
+        const warnIcon = wrapSvgIcon(createWarnTriangleSvg())
         const label = document.createElement('span')
         const spaceTag = `${req.spaceName}${req.tabLabel ? ` (${req.tabLabel})` : ''}`
-        label.textContent = t('approval.header', { space: spaceTag })
+        label.textContent = t(req.mandatory ? 'approval.headerMandatory' : 'approval.header', { space: spaceTag })
         const toolTag = document.createElement('span')
         toolTag.className = 'ts-approval-tool'
         toolTag.textContent = req.tool
-        meta.append(label, toolTag)
+        meta.append(warnIcon, label, toolTag)
 
         const timerEl = document.createElement('span')
         timerEl.className = 'ts-approval-timer'
@@ -1288,17 +1313,20 @@ export class SpaceOverlayService implements OnDestroy {
         allowBtn.addEventListener('click', () => this.bridge.decideApproval(req.id, 'allow'))
         decisionGroup.append(denyBtn, allowBtn)
 
-        const policyGroup = document.createElement('div')
-        policyGroup.className = 'ts-approval-policy-group'
-        const allowSpaceBtn = document.createElement('button')
-        allowSpaceBtn.type = 'button'
-        allowSpaceBtn.className = 'ts-btn'
-        allowSpaceBtn.textContent = t('approval.allowSpace')
-        allowSpaceBtn.title = t('approval.allowSpaceTitle')
-        allowSpaceBtn.addEventListener('click', () => this.bridge.decideApproval(req.id, 'allow_space'))
-        policyGroup.appendChild(allowSpaceBtn)
-
-        actions.append(decisionGroup, policyGroup)
+        const showAllowSpace = this.shouldShowAllowSpace(req)
+        actions.append(decisionGroup)
+        if (showAllowSpace) {
+            const policyGroup = document.createElement('div')
+            policyGroup.className = 'ts-approval-policy-group'
+            const allowSpaceBtn = document.createElement('button')
+            allowSpaceBtn.type = 'button'
+            allowSpaceBtn.className = 'ts-btn ts-btn-ghost'
+            allowSpaceBtn.textContent = t('approval.allowSpace')
+            allowSpaceBtn.title = t('approval.allowSpaceTitle')
+            allowSpaceBtn.addEventListener('click', () => this.bridge.decideApproval(req.id, 'allow_space'))
+            policyGroup.appendChild(allowSpaceBtn)
+            actions.append(policyGroup)
+        }
 
         const progress = document.createElement('div')
         progress.className = 'ts-approval-progress'
@@ -1307,7 +1335,7 @@ export class SpaceOverlayService implements OnDestroy {
         progress.appendChild(fillEl)
 
         card.append(head, detail, actions, progress)
-        return { card, timerEl, fillEl, localeKey }
+        return { card, timerEl, fillEl, localeKey, showAllowSpace }
     }
 
     private updateApprovalCountdown (refs: ApprovalNodeRefs, req: ApprovalRequestInfo, now: number): void {
@@ -1492,7 +1520,7 @@ export class SpaceOverlayService implements OnDestroy {
         if (editing && editing.id !== DEFAULT_USER_SPACE_ID) {
             const delBtn = document.createElement('button')
             delBtn.type = 'button'
-            delBtn.className = 'ts-btn ts-btn-danger'
+            delBtn.className = 'ts-btn ts-btn-quiet-danger'
             delBtn.textContent = t('common.delete')
             delBtn.addEventListener('click', () => {
                 this.bridge.deleteUserSpaceAndSwitch(editing.id)
@@ -1506,7 +1534,7 @@ export class SpaceOverlayService implements OnDestroy {
 
         const cancelBtn = document.createElement('button')
         cancelBtn.type = 'button'
-        cancelBtn.className = 'ts-btn'
+        cancelBtn.className = 'ts-btn ts-btn-ghost'
         cancelBtn.textContent = t('common.cancel')
         cancelBtn.addEventListener('click', () => this.closeModal(true))
 

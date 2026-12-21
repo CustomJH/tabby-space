@@ -73,11 +73,10 @@ function renderClientRowsHtml (t: (k: MessageKey, v?: Record<string, string | nu
     const labelOf = (s: string) => s === 'installed' ? t('settings.clientInstalled') : s === 'outdated' ? t('settings.clientOutdated') : s === 'error' ? t('common.error') : t('settings.clientNotInstalled')
     const clsOf = (s: string) => s === 'installed' ? 'is-installed' : s === 'outdated' ? 'is-outdated' : s === 'error' ? 'is-err' : ''
     return clients.map(c => \`
-        <div class="ts-client-row">
+        <div class="ts-client-row \${c.detected ? '' : 'is-undetected'}">
             <div class="ts-client-info">
                 <div class="ts-client-title-line">
                     <span class="ts-space-name">\${escapeHtml(c.name)}</span>
-                    <span class="ts-client-tag ts-mono \${c.detected ? 'is-detected' : ''}">\${escapeHtml(c.detected ? t('settings.clientDetected') : t('settings.clientNotDetected'))}</span>
                     <span class="ts-client-state \${clsOf(c.state)}">\${escapeHtml(labelOf(c.state))}</span>
                 </div>
                 <div class="ts-client-path ts-mono">\${escapeHtml(c.path)}</div>
@@ -86,8 +85,8 @@ function renderClientRowsHtml (t: (k: MessageKey, v?: Record<string, string | nu
             </div>
             <div class="ts-inline-actions">
                 \${c.conflicts.length > 0 ? \`<button type="button" class="ts-s-btn ts-s-btn-warn">\${escapeHtml(t('settings.clientCleanConflictBtn'))}</button>\` : ''}
-                \${c.state !== 'installed' ? \`<button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(c.state === 'outdated' ? t('settings.clientUpdateBtn') : t('settings.clientInstallBtn'))}</button>\` : ''}
-                \${(c.state === 'installed' || c.state === 'outdated') ? \`<button type="button" class="ts-s-btn ts-s-btn-danger">\${escapeHtml(t('settings.clientRemoveBtn'))}</button>\` : ''}
+                \${c.state !== 'installed' ? \`<button type="button" class="ts-s-btn">\${escapeHtml(c.state === 'outdated' ? t('settings.clientUpdateBtn') : t('settings.clientInstallBtn'))}</button>\` : ''}
+                \${(c.state === 'installed' || c.state === 'outdated') ? \`<button type="button" class="ts-s-btn ts-s-btn-quiet-danger">\${escapeHtml(t('settings.clientRemoveBtn'))}</button>\` : ''}
             </div>
         </div>\`).join('')
 }`
@@ -101,8 +100,7 @@ function renderSettingsSec1Html (t: (k: MessageKey, v?: Record<string, string | 
             <div class="ts-section-head">
                 <h5 class="ts-section-title">\${escapeHtml(t('settings.sec1Title'))}</h5>
                 <div class="ts-section-actions">
-                    <span class="ts-muted">\${escapeHtml(t('mcp.loopbackOnly'))}</span>
-                    <button type="button" class="ts-s-btn">\${escapeHtml(t('mcp.restart'))}</button>
+                    <button type="button" class="ts-s-btn ts-s-btn-ghost">\${escapeHtml(t('mcp.restart'))}</button>
                 </div>
             </div>
             <div class="ts-endpoint-card">
@@ -112,37 +110,31 @@ function renderSettingsSec1Html (t: (k: MessageKey, v?: Record<string, string | 
                         <span class="ts-endpoint-url ts-mono">http://127.0.0.1:14232/space</span>
                     </div>
                     <div class="ts-inline-actions">
-                        <button type="button" class="ts-s-btn">\${escapeHtml(t('common.copy'))}</button>
-                        <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('mcp.registerAiBtn'))}</button>
+                        <button type="button" class="ts-s-btn ts-s-btn-ghost">\${escapeHtml(t('common.copy'))}</button>
                     </div>
                 </div>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.mcpEnabled'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.mcpEnabledDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.mcpEnabled'))}</span><span class="ts-spec-tag ts-mono">\${escapeHtml(t('settings.specLoopback'))}</span></div></div>
                 <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.mcpPort'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.mcpPortDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.mcpPort'))}</span><span class="ts-spec-tag ts-mono">\${escapeHtml(t('settings.specPort'))}</span></div></div>
                 <div class="ts-inline-actions">
                     <input type="text" inputmode="numeric" class="ts-field ts-field-num ts-mono" value="15232" />
-                    <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('common.apply'))}</button>
-                    <button type="button" class="ts-s-btn">\${escapeHtml(t('common.reset'))}</button>
+                    <button type="button" class="ts-s-btn">\${escapeHtml(t('common.apply'))}</button>
+                    <button type="button" class="ts-s-btn ts-s-btn-ghost">\${escapeHtml(t('common.reset'))}</button>
                 </div>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.mcpToolMode'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.mcpToolModeDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.mcpToolMode'))}</span></div></div>
                 <div class="ts-seg-group" role="radiogroup">
                     <label class="ts-seg-opt is-active"><input type="radio" name="tsMcpToolMode" checked /><span>\${escapeHtml(t('settings.mcpToolModeAdapter'))}</span></label>
                     <label class="ts-seg-opt"><input type="radio" name="tsMcpToolMode" /><span>\${escapeHtml(t('settings.mcpToolModeIndividual'))}</span></label>
                 </div>
             </div>
-            <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.legacySse'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.legacySseDesc'))}</div></div>
-                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
-            </div>
-            <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.authToken'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.authTokenDesc'))}</div></div>
-                <input type="password" class="ts-field ts-field-token" placeholder="\${escapeHtml(t('settings.optionalPlaceholder'))}" />
+            <div class="ts-adv-wrap">
+                <button type="button" class="ts-s-btn ts-s-btn-ghost ts-adv-toggle"><span>\${escapeHtml(t('settings.advancedToggle'))}</span><span class="ts-mono ts-adv-caret">▸</span></button>
             </div>
         </section>\`
 }`
@@ -157,14 +149,13 @@ function renderSettingsSec2Html (t: (k: MessageKey, v?: Record<string, string | 
                 <h5 class="ts-section-title">\${escapeHtml(t('settings.sec2Title'))}</h5>
                 <div class="ts-section-actions">
                     <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('settings.installAllDetected', { count: 2 }))}</button>
-                    <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.refreshClients'))}</button>
+                    <button type="button" class="ts-s-btn ts-s-btn-ghost">\${escapeHtml(t('settings.refreshClients'))}</button>
                 </div>
             </div>
-            <div class="ts-spec-desc ts-sec4-desc">\${escapeHtml(t('settings.sec4Desc'))}</div>
             <div class="ts-warn-bar">\${escapeHtml(t('settings.legacyPluginConflictWarn'))}</div>
             <div class="ts-client-table">\${renderClientRowsHtml(t)}</div>
             <div class="ts-manual-wrap">
-                <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.manualSnippetsToggle'))}</button>
+                <button type="button" class="ts-s-btn ts-s-btn-ghost">\${escapeHtml(t('settings.manualSnippetsToggle'))}</button>
                 <div class="ts-manual-body">
                     <div class="ts-snippet-tabs" role="tablist">
                         <button type="button" class="ts-tab-btn is-active">Claude Code</button>
@@ -185,7 +176,7 @@ function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Rec
         <section class="ts-section">
             <div class="ts-section-head"><h5 class="ts-section-title">\${escapeHtml(t('settings.sec3Title'))}</h5></div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.approvalMode'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.approvalModeDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.approvalMode'))}</span></div></div>
                 <div class="ts-seg-group" role="radiogroup">
                     <label class="ts-seg-opt is-active"><input type="radio" name="tsApprovalMode" checked /><span>\${escapeHtml(t('approval.modeAuto'))}</span></label>
                     <label class="ts-seg-opt"><input type="radio" name="tsApprovalMode" /><span>\${escapeHtml(t('approval.modeApprove'))}</span></label>
@@ -195,7 +186,7 @@ function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Rec
         <section class="ts-section">
             <div class="ts-section-head"><h5 class="ts-section-title">\${escapeHtml(t('settings.sec4Title'))}</h5><span class="ts-mono ts-muted">2</span></div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.language'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.languageDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.language'))}</span></div></div>
                 <div class="ts-seg-group" role="radiogroup">
                     <label class="ts-seg-opt"><input type="radio" name="tsLanguage" /><span>\${escapeHtml(t('settings.langAuto'))}</span></label>
                     <label class="ts-seg-opt \${lang === 'ko' ? 'is-active' : ''}"><input type="radio" name="tsLanguage" \${lang === 'ko' ? 'checked' : ''} /><span>\${escapeHtml(t('settings.langKo'))}</span></label>
@@ -205,24 +196,26 @@ function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Rec
             <div class="ts-spec-row ts-spec-row-stack">
                 <div class="ts-spec-top-line">
                     <div class="ts-spec-key">
-                        <div class="ts-spec-label">\${escapeHtml(t('settings.customLocale'))}</div>
-                        <div class="ts-spec-desc">\${escapeHtml(t('settings.customLocaleDesc'))}</div>
-                        <div class="ts-theme-meta"><span class="ts-mono ts-muted">\${escapeHtml(t('settings.patchNone'))}</span></div>
+                        <div class="ts-spec-line">
+                            <span class="ts-spec-label">\${escapeHtml(t('settings.customLocale'))}</span>
+                            <span class="ts-spec-tag ts-mono">\${escapeHtml(t('settings.patchNone'))}</span>
+                        </div>
                     </div>
                     <div class="ts-inline-actions">
-                        <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.copyTemplate'))}</button>
-                        <label class="ts-s-btn ts-file-btn"><span>\${escapeHtml(t('settings.importJson'))}</span></label>
+                        <button type="button" class="ts-s-btn ts-s-btn-ghost">\${escapeHtml(t('settings.copyTemplate'))}</button>
+                        <label class="ts-s-btn ts-s-btn-ghost ts-file-btn"><span>\${escapeHtml(t('settings.importJson'))}</span></label>
                         <button type="button" class="ts-s-btn">\${escapeHtml(t('common.edit'))}</button>
                     </div>
                 </div>
             </div>
             <div class="ts-spec-row">
                 <div class="ts-spec-key">
-                    <div class="ts-spec-label">\${escapeHtml(t('settings.colorSync'))}</div>
-                    <div class="ts-spec-desc">\${escapeHtml(t('settings.colorSyncDesc'))}</div>
-                    <div class="ts-theme-meta">
-                        <span class="ts-theme-swatches"><span class="ts-theme-chip" style="background:#0B1014"></span><span class="ts-theme-chip" style="background:#10161B"></span><span class="ts-theme-chip" style="background:#E7EDF3"></span><span class="ts-theme-chip" style="background:#75CDF2"></span></span>
-                        <span class="ts-mono ts-muted">\${escapeHtml(t('settings.colorSyncApplied', { scheme: 'Dracula' }))}</span>
+                    <div class="ts-spec-line">
+                        <span class="ts-spec-label">\${escapeHtml(t('settings.colorSync'))}</span>
+                        <span class="ts-theme-inline">
+                            <span class="ts-theme-swatches"><span class="ts-theme-chip" style="background:#0B1014"></span><span class="ts-theme-chip" style="background:#10161B"></span><span class="ts-theme-chip" style="background:#E7EDF3"></span><span class="ts-theme-chip" style="background:#75CDF2"></span></span>
+                            <span class="ts-spec-tag ts-mono">Dracula</span>
+                        </span>
                     </div>
                 </div>
                 <div class="ts-seg-group" role="radiogroup">
@@ -231,25 +224,25 @@ function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Rec
                 </div>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.promptCreate'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.promptCreateDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.promptCreate'))}</span></div></div>
                 <div class="ts-seg-group" role="radiogroup">
                     <label class="ts-seg-opt is-active"><input type="radio" name="tsPromptCreate" checked /><span>\${escapeHtml(t('settings.promptCreateOff'))}</span></label>
                     <label class="ts-seg-opt"><input type="radio" name="tsPromptCreate" /><span>\${escapeHtml(t('settings.promptCreateOn'))}</span></label>
                 </div>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.persistSpaces'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.persistSpacesDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.persistSpaces'))}</span></div></div>
                 <div class="ts-seg-group" role="radiogroup">
                     <label class="ts-seg-opt is-active"><input type="radio" name="tsPersistSpaces" checked /><span>\${escapeHtml(t('settings.persistSpacesOff'))}</span></label>
                     <label class="ts-seg-opt"><input type="radio" name="tsPersistSpaces" /><span>\${escapeHtml(t('settings.persistSpacesOn'))}</span></label>
                 </div>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.railVisible'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.railVisibleDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.railVisible'))}</span></div></div>
                 <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.railPosition'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.railPositionDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.railPosition'))}</span></div></div>
                 <div class="ts-seg-group" role="radiogroup">
                     <label class="ts-seg-opt is-active"><input type="radio" name="tsRailPos" checked /><span>\${escapeHtml(t('common.left'))}</span></label>
                     <label class="ts-seg-opt"><input type="radio" name="tsRailPos" /><span>\${escapeHtml(t('common.right'))}</span></label>
@@ -262,15 +255,15 @@ function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Rec
                 <span class="ts-mono ts-muted">\${escapeHtml(t('settings.activityStatsSummary', { spaces: 2, count: 3, size: '1.2 KB' }))}</span>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.activityEnabled'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.activityEnabledDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.activityEnabled'))}</span></div></div>
                 <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.activityHud'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.activityHudDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.activityHud'))}</span></div></div>
                 <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
             </div>
             <div class="ts-spec-row">
-                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.activityRetention'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.activityRetentionDesc'))}</div></div>
+                <div class="ts-spec-key"><div class="ts-spec-line"><span class="ts-spec-label">\${escapeHtml(t('settings.activityRetention'))}</span><span class="ts-spec-tag ts-mono">\${escapeHtml(t('settings.specRetention'))}</span></div></div>
                 <div class="ts-inline-actions">
                     <div class="ts-seg-group" role="group">
                         <button type="button" class="ts-seg-btn">\${escapeHtml(t('settings.retentionDaysPreset', { days: 1 }))}</button>
@@ -279,7 +272,7 @@ function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Rec
                         <button type="button" class="ts-seg-btn">\${escapeHtml(t('settings.retentionDaysPreset', { days: 30 }))}</button>
                     </div>
                     <input type="text" inputmode="numeric" class="ts-field ts-field-days ts-mono" value="7" />
-                    <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('common.apply'))}</button>
+                    <button type="button" class="ts-s-btn">\${escapeHtml(t('common.apply'))}</button>
                 </div>
             </div>
             <div class="ts-endpoint-card">
@@ -289,9 +282,9 @@ function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Rec
                         <span class="ts-endpoint-url ts-mono">~/Library/Application Support/tabby/tabby-space/activity-log.jsonl</span>
                     </div>
                     <div class="ts-inline-actions">
-                        <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.copyPath'))}</button>
-                        <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.pruneLogs'))}</button>
-                        <button type="button" class="ts-s-btn ts-s-btn-danger">\${escapeHtml(t('settings.clearLogs'))}</button>
+                        <button type="button" class="ts-s-btn ts-s-btn-ghost">\${escapeHtml(t('settings.copyPath'))}</button>
+                        <button type="button" class="ts-s-btn ts-s-btn-ghost">\${escapeHtml(t('settings.pruneLogs'))}</button>
+                        <button type="button" class="ts-s-btn ts-s-btn-quiet-danger">\${escapeHtml(t('settings.clearLogs'))}</button>
                     </div>
                 </div>
             </div>
@@ -360,7 +353,6 @@ function renderSettingsHtml (lang: 'ko' | 'en'): string {
         <header class="ts-settings-head">
             <div>
                 <h3 class="ts-settings-title">Spaces &amp; MCP</h3>
-                <p class="ts-settings-sub">\${escapeHtml(t('settings.subtitle'))}</p>
             </div>
             <div class="ts-server-badge is-live">
                 <span class="ts-status-sq"></span><span>\${escapeHtml(t('mcp.running'))}</span><span class="ts-mono">:14232</span>
@@ -913,6 +905,14 @@ function buildDomCheckScript () {
         const serverBadge = stage.querySelector(".ts-server-badge");
         const hud = stage.querySelector(".ts-agent-hud");
         const drawer = stage.querySelector(".ts-timeline-drawer");
+        if (hud && isVisible(hud)) {
+            const hr = hud.getBoundingClientRect();
+            const hudCenterX = (hr.left + hr.right) / 2;
+            const stageCenterX = (stageRect.left + stageRect.right) / 2;
+            if (hr.right < stageRect.right - 90 || hudCenterX < stageCenterX) {
+                findings.push({ kind: "hud-not-right-anchored", el: describe(hud), detail: "hud=[" + Math.round(hr.left) + ".." + Math.round(hr.right) + "] stageRight=" + Math.round(stageRect.right) });
+            }
+        }
         for (const panel of [hud, drawer]) {
             if (panel && isVisible(panel)) {
                 const pr = panel.getBoundingClientRect();

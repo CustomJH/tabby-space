@@ -185,12 +185,8 @@ export class SpaceOverviewController {
         const mcpStatus = document.createElement('span')
         mcpStatus.className = 'ts-mcp-status'
         this.mcpStatusEl = mcpStatus
-        const registerAiBtn = document.createElement('button')
-        registerAiBtn.type = 'button'
-        registerAiBtn.className = 'ts-btn ts-ai-sync-btn ts-ov-register-btn'
-        registerAiBtn.addEventListener('click', () => this.triggerRegisterAi())
-        this.registerAiBtnEl = registerAiBtn
-        left.append(mcpStatus, registerAiBtn)
+        this.registerAiBtnEl = null
+        left.append(mcpStatus)
 
         const center = document.createElement('div')
         center.className = 'ts-ov-header-center'
@@ -204,7 +200,7 @@ export class SpaceOverviewController {
 
         const logBtn = document.createElement('button')
         logBtn.type = 'button'
-        logBtn.className = 'ts-btn ts-agent-bar-log-btn'
+        logBtn.className = 'ts-btn ts-btn-ghost ts-agent-bar-log-btn'
         logBtn.appendChild(wrapSvgIcon(createHistorySvg()))
         const logBtnLabel = document.createElement('span')
         logBtn.appendChild(logBtnLabel)
@@ -216,7 +212,7 @@ export class SpaceOverviewController {
         menuWrap.className = 'ts-menu-wrap'
         const menuBtn = document.createElement('button')
         menuBtn.type = 'button'
-        menuBtn.className = 'ts-btn'
+        menuBtn.className = 'ts-btn ts-btn-ghost'
         menuBtn.setAttribute('aria-haspopup', 'menu')
         menuBtn.addEventListener('click', ev => {
             ev.stopPropagation()
@@ -232,7 +228,7 @@ export class SpaceOverviewController {
 
         const closeBtn = document.createElement('button')
         closeBtn.type = 'button'
-        closeBtn.className = 'ts-btn'
+        closeBtn.className = 'ts-btn ts-btn-ghost'
         closeBtn.appendChild(createSpacesGridSvg())
         closeBtn.addEventListener('click', () => this.latestCallbacks?.onCloseOverview())
         this.closeBtnEl = closeBtn
@@ -524,13 +520,13 @@ export class SpaceOverviewController {
         if (space.kind === 'agent') {
             if (space.ownership === 'agentDelegatedToUser') {
                 refs.footMetaEl.classList.add('is-delegated')
-                refs.footMetaEl.textContent = `▲ ${t('agent.shortDelegated')}`
+                refs.footMetaEl.textContent = t('agent.shortDelegated')
             } else if (space.ownership === 'user') {
                 refs.footMetaEl.classList.add('is-user')
                 refs.footMetaEl.textContent = t('agent.shortUser')
             } else if (space.activity.busy) {
                 refs.footMetaEl.classList.add('is-busy')
-                refs.footMetaEl.textContent = `■ ${space.activity.tool ?? t('agent.shortBusy')}`
+                refs.footMetaEl.textContent = space.activity.tool ?? t('agent.shortBusy')
             } else {
                 refs.footMetaEl.textContent = t('agent.shortIdle')
             }
