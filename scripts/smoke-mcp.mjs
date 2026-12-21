@@ -152,7 +152,7 @@ async function main () {
         const init = await client.rpc('initialize', {
             protocolVersion: '2025-06-18',
             capabilities: {},
-            clientInfo: { name: 'tabby-space-smoke', version: '0.3.3' },
+            clientInfo: { name: 'tabby-space-smoke', version: '0.3.4' },
         })
         assert.equal(init.serverInfo.name, 'tabby-space')
         assert.ok(client.getSessionId(), 'Mcp-Session-Id header missing')

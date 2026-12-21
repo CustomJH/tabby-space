@@ -248,7 +248,7 @@ export interface McpRequestContext {
 export class McpProtocolHandler {
     private readonly serverInfo = {
         name: 'tabby-space',
-        version: '0.3.3',
+        version: '0.3.4',
     }
     private toolMode: McpToolMode
 
