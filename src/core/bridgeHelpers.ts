@@ -190,13 +190,40 @@ export function trackTerminalSessionClose (
     }
 }
 
+const QUICK_CONNECT_CONTROL_RE = /[\x00-\x1f\x7f]/
+
+function isSafeQuickConnectAuthority (target: string, allowUserinfo: boolean): boolean {
+    if (!target || target.startsWith('-') || /[/?#\s]/.test(target)) {
+        return false
+    }
+    const atIdx = target.lastIndexOf('@')
+    if (atIdx >= 0) {
+        if (!allowUserinfo) {
+            return false
+        }
+        const userinfo = target.slice(0, atIdx)
+        const hostPart = target.slice(atIdx + 1)
+        if (!userinfo || !hostPart || userinfo.startsWith('-') || hostPart.startsWith('-') || userinfo.includes(':')) {
+            return false
+        }
+        return true
+    }
+    return true
+}
+
 export function parseQuickConnectQuery (raw: string): ParsedQuickConnectQuery | null {
+    if (typeof raw !== 'string' || QUICK_CONNECT_CONTROL_RE.test(raw)) {
+        return null
+    }
     const trimmed = raw.trim()
-    if (!trimmed) {
+    if (!trimmed || /\s/.test(trimmed) || trimmed.startsWith('-')) {
         return null
     }
     const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(trimmed)
     if (!schemeMatch) {
+        if (!isSafeQuickConnectAuthority(trimmed, true)) {
+            return null
+        }
         return {
             scheme: null,
             query: trimmed,
@@ -207,15 +234,18 @@ export function parseQuickConnectQuery (raw: string): ParsedQuickConnectQuery | 
     }
 
     const scheme = schemeMatch[1].toLowerCase()
-    const rest = schemeMatch[2].trim()
-    if (!rest.replace(/\/+$/, '')) {
+    const rest = schemeMatch[2].trim().replace(/\/+$/, '')
+    if (!rest) {
         return null
     }
 
     if (scheme === 'ssh') {
+        if (!isSafeQuickConnectAuthority(rest, true)) {
+            return null
+        }
         return {
             scheme: 'ssh',
-            query: rest.replace(/\/+$/, ''),
+            query: rest,
             restrictToProviderId: 'ssh',
             excludeProviderIds: [],
             allowFallback: false,
@@ -223,6 +253,9 @@ export function parseQuickConnectQuery (raw: string): ParsedQuickConnectQuery | 
     }
 
     // Preserve non-SSH URI schemes (e.g. telnet://, socket://) and exclude SSHProfilesService, which parses any string.
+    if (!isSafeQuickConnectAuthority(rest, false)) {
+        return null
+    }
     return {
         scheme,
         query: `${scheme}://${rest}`,
@@ -232,11 +265,29 @@ export function parseQuickConnectQuery (raw: string): ParsedQuickConnectQuery | 
     }
 }
 
-export function repairQuickConnectProfile<P extends { type?: string, options?: unknown }> (profile: P): P {
+export function repairQuickConnectProfile<P extends { type?: string, options?: unknown }> (profile: P): P | null {
     if (profile.type === 'ssh' && profile.options && typeof profile.options === 'object') {
         const opts = profile.options as Record<string, unknown>
-        if (typeof opts.port === 'number' && !Number.isFinite(opts.port)) {
-            opts.port = 22
+        if (typeof opts.host === 'string') {
+            const host = opts.host.trim()
+            if (!host || host.startsWith('-') || QUICK_CONNECT_CONTROL_RE.test(host) || /\s/.test(host)) {
+                return null
+            }
+            opts.host = host
+        }
+        if (typeof opts.user === 'string') {
+            const user = opts.user.trim()
+            if (user.startsWith('-') || QUICK_CONNECT_CONTROL_RE.test(user) || /\s/.test(user)) {
+                return null
+            }
+            opts.user = user
+        }
+        if (typeof opts.port === 'number') {
+            if (!Number.isFinite(opts.port)) {
+                opts.port = 22
+            } else if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) {
+                return null
+            }
         }
     }
     return profile
@@ -414,16 +465,63 @@ export interface KeyModifierState {
     altKey?: boolean
 }
 
-const AI_LOCK_ALLOWED_CONTROL_SELECTOR = '.ts-agent-bar, .ts-approval-stack, .ts-rail, .ts-top-anchor'
+const AI_LOCK_ALLOWED_CONTROL_SELECTOR = '.ts-agent-bar, .ts-approval-stack, .ts-rail, .ts-top-anchor, .ts-agent-hud, .ts-timeline-drawer'
+const OVERLAY_INPUT_SELECTOR = '.ts-timeline-drawer'
 
-/** Allows only app-quit (`Meta+Q`) and keyboard activation on overlay chrome controls while AI mode is active. */
+/** True when an event target lives inside an interactive overlay drawer that owns its own input handling. */
+export function isInsideInteractiveOverlayInput (
+    target: { closest?: (selector: string) => unknown } | null | undefined,
+): boolean {
+    return Boolean(target && typeof target.closest === 'function' && target.closest(OVERLAY_INPUT_SELECTOR))
+}
+
+const OVERLAY_TEXT_INPUT_SELECTOR = '.ts-timeline-drawer input, .ts-timeline-drawer select, .ts-timeline-drawer textarea'
+
+/** Allows app-quit (`Meta+Q`), closing the drawer (`Escape`), drawer text/copy, and overlay chrome activation while AI mode is active. */
 export function shouldAllowKeyInAiLockedView (
     target: { closest?: (selector: string) => unknown } | null | undefined,
     key: string,
     modifiers: KeyModifierState,
+    options?: { timelineOpen?: boolean },
 ): boolean {
-    if (modifiers.metaKey && !modifiers.ctrlKey && !modifiers.altKey && key.toLowerCase() === 'q') {
+    const lower = key.toLowerCase()
+    if (modifiers.metaKey && !modifiers.ctrlKey && !modifiers.altKey && lower === 'q') {
         return true
+    }
+    if (options?.timelineOpen && key === 'Escape' && !modifiers.ctrlKey && !modifiers.metaKey && !modifiers.altKey) {
+        return true
+    }
+    const inDrawer = isInsideInteractiveOverlayInput(target)
+    if (inDrawer) {
+        if (key === 'Escape' && !modifiers.ctrlKey && !modifiers.metaKey && !modifiers.altKey) {
+            return true
+        }
+        const isCopyOrSelect = (modifiers.metaKey || modifiers.ctrlKey)
+            && !modifiers.altKey
+            && (lower === 'c' || lower === 'a')
+        if (isCopyOrSelect) {
+            return true
+        }
+        const inTextInput = Boolean(target && typeof target.closest === 'function' && target.closest(OVERLAY_TEXT_INPUT_SELECTOR))
+        if (inTextInput) {
+            // Allow plain typing/editing/navigation and clipboard paste/cut inside drawer inputs, while blocking app shortcuts.
+            if (modifiers.metaKey || modifiers.ctrlKey) {
+                return !modifiers.altKey && (lower === 'v' || lower === 'x' || lower === 'z')
+            }
+            return true
+        }
+        if (modifiers.ctrlKey || modifiers.metaKey || modifiers.altKey) {
+            return false
+        }
+        return key === 'Tab'
+            || key === 'Enter'
+            || key === ' '
+            || key === 'ArrowUp'
+            || key === 'ArrowDown'
+            || key === 'PageUp'
+            || key === 'PageDown'
+            || key === 'Home'
+            || key === 'End'
     }
     if (modifiers.ctrlKey || modifiers.metaKey || modifiers.altKey) {
         return false
@@ -462,10 +560,13 @@ export type MandatoryApprovalContext =
     | { action: 'space_take_over', spaceOwnership: SpaceOwnership }
     | { action: 'space_select', activeSpaceId: string, targetSpaceId: string }
     | { action: 'tab_select', focusWindow: boolean, activeSpaceId: string, targetSpaceId: string }
+    | { action: 'quick_connect' }
+    | { action: 'sftp_guardrail', sensitivePath?: boolean, dangerousChmod?: boolean }
 
 /**
- * Operations that seize a user-owned tab, reclaim a user-controlled space, or switch the user's visible space
- * always require explicit Tabby approval regardless of `auto` approval mode.
+ * Operations that seize a user-owned tab, reclaim a user-controlled space, switch the user's visible space,
+ * open an ad-hoc quick-connect host, or touch sensitive SFTP paths / dangerous chmod bits always require
+ * explicit Tabby approval regardless of `auto` approval mode.
  */
 export function requiresMandatoryUserApproval (ctx: MandatoryApprovalContext): boolean {
     switch (ctx.action) {
@@ -480,6 +581,10 @@ export function requiresMandatoryUserApproval (ctx: MandatoryApprovalContext): b
             return ctx.activeSpaceId !== ctx.targetSpaceId
         case 'tab_select':
             return ctx.focusWindow && ctx.activeSpaceId !== ctx.targetSpaceId
+        case 'quick_connect':
+            return true
+        case 'sftp_guardrail':
+            return Boolean(ctx.sensitivePath || ctx.dangerousChmod)
     }
 }
 

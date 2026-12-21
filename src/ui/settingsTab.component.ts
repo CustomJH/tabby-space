@@ -12,14 +12,26 @@ import {
 } from '../mcp/clientInstaller'
 import { McpServerStatus } from '../mcp/httpServer'
 import {
+    ActivityLogEntry,
+    ActivityLogStats,
+    ActivitySpaceSummary,
     ApprovalMode,
+    DEFAULT_ACTIVITY_RETENTION_DAYS,
     DEFAULT_MCP_PORT,
     DEFAULT_USER_SPACE_ID,
     parseMcpPort,
+    parseRetentionDays,
     SPACE_COLOR_PALETTE,
     SpaceRecord,
     TabbySpaceConfig,
 } from '../types'
+import {
+    formatBytesCompact,
+    formatClockTime,
+    formatDateKey,
+    formatDurationCompact,
+    getStatusBadgeLabel,
+} from './agentTimeline'
 import { ResolvedThemePalette } from './themeSync'
 
 type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
@@ -588,6 +600,204 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
                         >
                             {{ t('common.delete') }}
                         </button>
+                    </div>
+                </div>
+            </section>
+
+            <section class="ts-section">
+                <div class="ts-section-head">
+                    <h5 class="ts-section-title">{{ t('settings.sec5Title') }}</h5>
+                    <span class="ts-mono ts-muted">{{ activityStatsText }}</span>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.activityEnabled') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.activityEnabledDesc') }}</div>
+                    </div>
+                    <label class="ts-switch">
+                        <input
+                            type="checkbox"
+                            role="switch"
+                            class="ts-switch-input"
+                            [attr.aria-label]="t('settings.activityEnabled')"
+                            [(ngModel)]="cfg.activityLogEnabled"
+                            (ngModelChange)="save(false)"
+                        />
+                        <span class="ts-switch-track" aria-hidden="true">
+                            <span class="ts-switch-thumb"></span>
+                        </span>
+                    </label>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.activityHud') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.activityHudDesc') }}</div>
+                    </div>
+                    <label class="ts-switch">
+                        <input
+                            type="checkbox"
+                            role="switch"
+                            class="ts-switch-input"
+                            [attr.aria-label]="t('settings.activityHud')"
+                            [(ngModel)]="cfg.activityHudVisible"
+                            (ngModelChange)="save(false)"
+                        />
+                        <span class="ts-switch-track" aria-hidden="true">
+                            <span class="ts-switch-thumb"></span>
+                        </span>
+                    </label>
+                </div>
+
+                <div class="ts-spec-row">
+                    <div class="ts-spec-key">
+                        <div class="ts-spec-label">{{ t('settings.activityRetention') }}</div>
+                        <div class="ts-spec-desc">{{ t('settings.activityRetentionDesc') }}</div>
+                        <div *ngIf="retentionError" class="ts-client-err">{{ retentionError }}</div>
+                    </div>
+                    <div class="ts-inline-actions">
+                        <div class="ts-seg-group" role="group" [attr.aria-label]="t('settings.activityRetention')">
+                            <button
+                                *ngFor="let preset of retentionPresets"
+                                type="button"
+                                class="ts-seg-btn"
+                                [class.is-active]="cfg.activityRetentionDays === preset"
+                                (click)="setRetentionPreset(preset)"
+                            >
+                                {{ t('settings.retentionDaysPreset', { days: preset }) }}
+                            </button>
+                        </div>
+                        <input
+                            type="text"
+                            inputmode="numeric"
+                            class="ts-field ts-field-days ts-mono"
+                            [attr.aria-label]="t('settings.activityRetention')"
+                            [(ngModel)]="retentionDraft"
+                            (input)="retentionDirty = true; retentionError = null"
+                            (keydown.enter)="applyRetention()"
+                        />
+                        <button
+                            type="button"
+                            class="ts-s-btn ts-s-btn-primary"
+                            [disabled]="!retentionChanged"
+                            (click)="applyRetention()"
+                        >
+                            {{ t('common.apply') }}
+                        </button>
+                    </div>
+                </div>
+
+                <div class="ts-endpoint-card">
+                    <div class="ts-endpoint-main">
+                        <div class="ts-endpoint-primary">
+                            <span class="ts-endpoint-label">{{ t('settings.activityPathLabel') }}</span>
+                            <span class="ts-endpoint-url ts-mono" (click)="copyActivityLogPath()">{{ activityStats.filePath || '-' }}</span>
+                        </div>
+                        <div class="ts-inline-actions">
+                            <button type="button" class="ts-s-btn" (click)="copyActivityLogPath()">{{ t('settings.copyPath') }}</button>
+                            <button type="button" class="ts-s-btn" (click)="pruneActivityLogs()">{{ t('settings.pruneLogs') }}</button>
+                            <button
+                                *ngIf="!clearLogsConfirming"
+                                type="button"
+                                class="ts-s-btn ts-s-btn-danger"
+                                (click)="clearLogsConfirming = true"
+                            >
+                                {{ t('settings.clearLogs') }}
+                            </button>
+                            <button
+                                *ngIf="clearLogsConfirming"
+                                type="button"
+                                class="ts-s-btn ts-s-btn-danger"
+                                (click)="confirmClearActivityLogs()"
+                            >
+                                {{ t('settings.clearLogsConfirm') }}
+                            </button>
+                            <button
+                                *ngIf="clearLogsConfirming"
+                                type="button"
+                                class="ts-s-btn"
+                                (click)="clearLogsConfirming = false"
+                            >
+                                {{ t('common.cancel') }}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="ts-history-box">
+                    <div class="ts-history-bar">
+                        <span class="ts-spec-label">{{ t('settings.recentHistoryTitle') }}</span>
+                        <div class="ts-inline-actions">
+                            <select
+                                class="ts-field ts-history-select"
+                                [attr.aria-label]="t('timeline.allSpaces')"
+                                [(ngModel)]="historySpaceFilter"
+                                (ngModelChange)="refreshActivityHistory()"
+                            >
+                                <option value="">{{ t('timeline.allSpaces') }}</option>
+                                <option *ngFor="let s of historySpaces" [value]="s.spaceId">
+                                    {{ s.isLive ? s.spaceName + ' (' + s.count + ')' : s.spaceName + ' [' + t('timeline.spaceClosedTag') + '] (' + s.count + ')' }}
+                                </option>
+                            </select>
+                            <input
+                                type="text"
+                                class="ts-field ts-history-search"
+                                [placeholder]="t('timeline.searchPlaceholder')"
+                                [(ngModel)]="historySearch"
+                                (ngModelChange)="refreshActivityHistory()"
+                            />
+                        </div>
+                    </div>
+
+                    <div *ngIf="historyEntries.length === 0" class="ts-history-empty">
+                        {{ t('timeline.empty') }}
+                    </div>
+
+                    <div *ngIf="historyEntries.length > 0" class="ts-history-list">
+                        <div *ngFor="let entry of historyEntries" class="ts-history-item" [class.is-err]="isHistoryError(entry)">
+                            <button
+                                type="button"
+                                class="ts-history-row"
+                                (click)="toggleHistoryEntry(entry.id)"
+                            >
+                                <span class="ts-history-row-top">
+                                    <span class="ts-mono ts-history-time">{{ formatEntryTime(entry.startedAt) }}</span>
+                                    <span class="ts-mono ts-history-space">{{ formatEntrySpace(entry) }}</span>
+                                    <span class="ts-mono ts-history-tool">{{ entry.tool }}</span>
+                                    <span class="ts-mono ts-history-dur">{{ formatEntryDuration(entry.durationMs) }}</span>
+                                    <span class="ts-mono ts-history-badge" [ngClass]="entryStatusClass(entry)">
+                                        {{ formatEntryStatus(entry) }}
+                                    </span>
+                                </span>
+                                <span class="ts-mono ts-history-summary">{{ entry.command || entry.path || entry.summary }}</span>
+                            </button>
+                            <div *ngIf="expandedHistoryId === entry.id" class="ts-history-detail">
+                                <div *ngIf="entry.target" class="ts-history-meta ts-mono">{{ t('timeline.detailTarget') }}: {{ entry.target }}</div>
+                                <div *ngIf="entry.errorCode" class="ts-client-err ts-mono">{{ t('timeline.detailError') }}: {{ entry.errorCode }}</div>
+                                <div *ngIf="entry.command" class="ts-history-code-wrap">
+                                    <div class="ts-history-code-bar">
+                                        <span>{{ t('timeline.detailCommand') }}</span>
+                                        <button type="button" class="ts-history-copy-btn" (click)="copyHistoryText(entry.command)">{{ t('timeline.copyCommand') }}</button>
+                                    </div>
+                                    <pre class="ts-history-pre ts-mono">{{ entry.command }}</pre>
+                                </div>
+                                <div *ngIf="entry.path" class="ts-history-code-wrap">
+                                    <div class="ts-history-code-bar">
+                                        <span>{{ t('timeline.detailPath') }}</span>
+                                        <button type="button" class="ts-history-copy-btn" (click)="copyHistoryText(entry.path)">{{ t('timeline.copyPath') }}</button>
+                                    </div>
+                                    <pre class="ts-history-pre ts-mono">{{ entry.path }}</pre>
+                                </div>
+                                <div *ngIf="entry.outputPreview" class="ts-history-code-wrap">
+                                    <div class="ts-history-code-bar">
+                                        <span>{{ t('timeline.detailOutput') }}</span>
+                                        <button type="button" class="ts-history-copy-btn" (click)="copyHistoryText(entry.outputPreview)">{{ t('timeline.copyOutput') }}</button>
+                                    </div>
+                                    <pre class="ts-history-pre ts-mono">{{ entry.outputPreview }}</pre>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </section>
@@ -1240,11 +1450,238 @@ type ClientSnippetTab = 'claude' | 'codex' | 'agy' | 'json'
             white-space: pre-wrap;
             word-break: break-all;
         }
+        .ts-seg-btn {
+            height: 24px;
+            padding: 0 8px;
+            border: none;
+            border-radius: 4px;
+            background: transparent;
+            color: var(--ts-ink-secondary, #9AA8B5);
+            font-size: 11.5px;
+            font-weight: 500;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+        .ts-seg-btn:hover {
+            color: var(--ts-ink-primary, #E7EDF3);
+        }
+        .ts-seg-btn.is-active {
+            background-color: var(--ts-bg-elevated, #151C23);
+            color: var(--ts-ink-primary, #E7EDF3);
+            box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ts-state-run, #75CDF2) 52%, var(--ts-rule, #2C3741));
+        }
+        .ts-field-days {
+            width: 58px;
+        }
+        .ts-history-box {
+            margin-top: 12px;
+            border: 1px solid var(--ts-rule, #2C3741);
+            border-radius: 7px;
+            background-color: var(--ts-bg-surface, #10161B);
+            overflow: hidden;
+        }
+        .ts-history-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px 12px;
+            flex-wrap: wrap;
+            padding: 9px 12px;
+            border-bottom: 1px solid var(--ts-rule, #2C3741);
+            background-color: var(--ts-bg-elevated, #151C23);
+        }
+        .ts-history-select {
+            max-width: 190px;
+        }
+        .ts-history-search {
+            width: 210px;
+            max-width: 100%;
+        }
+        .ts-history-empty {
+            padding: 20px 12px;
+            text-align: center;
+            font-size: 12px;
+            color: var(--ts-ink-muted, #6C7B88);
+        }
+        .ts-history-list {
+            --ts-scrollbar-thumb: color-mix(in srgb, var(--ts-ink-muted, #6C7B88) 72%, var(--ts-rule, #2C3741));
+            --ts-scrollbar-track: transparent;
+            max-height: 320px;
+            overflow-y: auto;
+            overflow-x: hidden;
+            overscroll-behavior: contain;
+            scrollbar-gutter: stable;
+            scrollbar-width: thin;
+            scrollbar-color: var(--ts-scrollbar-thumb) var(--ts-scrollbar-track);
+            display: flex;
+            flex-direction: column;
+        }
+        @supports not (scrollbar-color: auto) {
+            .ts-history-list {
+                scrollbar-width: auto;
+            }
+            .ts-history-list::-webkit-scrollbar {
+                width: 7px;
+                height: 7px;
+            }
+            .ts-history-list::-webkit-scrollbar-track {
+                background: var(--ts-scrollbar-track);
+            }
+            .ts-history-list::-webkit-scrollbar-thumb {
+                background: var(--ts-scrollbar-thumb);
+                border-radius: 999px;
+            }
+            .ts-history-list::-webkit-scrollbar-thumb:hover {
+                background: var(--ts-ink-secondary, #9AA8B5);
+            }
+        }
+        .ts-history-item {
+            flex: 0 0 auto;
+            border-bottom: 1px solid var(--ts-rule-subtle, #1C252D);
+        }
+        .ts-history-item.is-err {
+            background-color: color-mix(in srgb, var(--ts-state-err, #FF827B) 7%, transparent);
+        }
+        .ts-history-item:last-child {
+            border-bottom: none;
+        }
+        .ts-history-row {
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-height: 44px;
+            padding: 8px 12px;
+            border: none;
+            background: transparent;
+            color: var(--ts-ink-primary, #E7EDF3);
+            font-size: 11.5px;
+            text-align: left;
+            cursor: pointer;
+            box-sizing: border-box;
+        }
+        .ts-history-row:hover {
+            background-color: var(--ts-bg-elevated, #151C23);
+        }
+        .ts-history-row-top {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            width: 100%;
+            min-width: 0;
+        }
+        .ts-history-time,
+        .ts-history-dur {
+            color: var(--ts-ink-muted, #6C7B88);
+            white-space: nowrap;
+            flex: 0 0 auto;
+        }
+        .ts-history-dur {
+            margin-left: auto;
+        }
+        .ts-history-space,
+        .ts-history-tool {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
+            flex: 0 1 auto;
+        }
+        .ts-history-space {
+            color: var(--ts-ink-secondary, #9AA8B5);
+        }
+        .ts-history-tool {
+            color: var(--ts-ink-muted, #6C7B88);
+            font-size: 11px;
+        }
+        .ts-history-summary {
+            width: 100%;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-size: 12px;
+            color: var(--ts-ink-primary, #E7EDF3);
+        }
+        .ts-history-badge {
+            display: inline-flex;
+            align-items: center;
+            height: 17px;
+            padding: 0 5px;
+            border-radius: 4px;
+            border: 1px solid var(--ts-rule-subtle, #1C252D);
+            font-size: 10px;
+            font-weight: 600;
+            line-height: 1;
+            white-space: nowrap;
+            flex: 0 0 auto;
+        }
+        .ts-history-badge.is-ok { color: color-mix(in srgb, var(--ts-state-ok, #76C9A1) 88%, var(--ts-ink-secondary, #9AA8B5)); border-color: color-mix(in srgb, var(--ts-state-ok, #76C9A1) 24%, var(--ts-rule-subtle, #1C252D)); }
+        .ts-history-badge.is-err { color: var(--ts-state-err, #FF827B); border-color: color-mix(in srgb, var(--ts-state-err, #FF827B) 45%, var(--ts-rule, #2C3741)); background-color: color-mix(in srgb, var(--ts-state-err, #FF827B) 10%, transparent); }
+        .ts-history-badge.is-warn { color: var(--ts-state-wait, #F4BA59); border-color: color-mix(in srgb, var(--ts-state-wait, #F4BA59) 42%, var(--ts-rule, #2C3741)); }
+        .ts-history-badge.is-run { color: var(--ts-state-run, #75CDF2); border-color: color-mix(in srgb, var(--ts-state-run, #75CDF2) 42%, var(--ts-rule, #2C3741)); }
+        .ts-history-detail {
+            padding: 8px 12px 10px;
+            border-top: 1px solid var(--ts-rule-subtle, #1C252D);
+            background-color: var(--ts-bg-deep, #070B0E);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .ts-history-meta {
+            font-size: 11px;
+            color: var(--ts-ink-secondary, #9AA8B5);
+        }
+        .ts-history-code-wrap {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .ts-history-code-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 10.5px;
+            color: var(--ts-ink-muted, #6C7B88);
+        }
+        .ts-history-copy-btn {
+            display: inline-flex;
+            align-items: center;
+            height: 19px;
+            padding: 0 6px;
+            border-radius: 4px;
+            border: 1px solid var(--ts-rule, #2C3741);
+            background-color: var(--ts-bg-surface, #10161B);
+            color: var(--ts-ink-secondary, #9AA8B5);
+            font-size: 10px;
+            line-height: 1;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+        .ts-history-copy-btn:hover {
+            color: var(--ts-ink-primary, #E7EDF3);
+            border-color: var(--ts-input-border, #6B7B89);
+        }
+        .ts-history-pre {
+            margin: 0;
+            padding: 7px 9px;
+            border-radius: 4px;
+            border: 1px solid var(--ts-rule-subtle, #1C252D);
+            background-color: var(--ts-bg-canvas, #0B1014);
+            color: var(--ts-ink-primary, #E7EDF3);
+            font-size: 11px;
+            line-height: 1.45;
+            max-height: 140px;
+            overflow: auto;
+            overscroll-behavior: contain;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
     `],
 })
 export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     readonly defaultSpaceId = DEFAULT_USER_SPACE_ID
     readonly defaultMcpPort = DEFAULT_MCP_PORT
+    readonly retentionPresets = [1, 7, 14, 30] as const
     cfg: TabbySpaceConfig
     mcpStatus: McpServerStatus
     userSpaces: SpaceRecord[] = []
@@ -1252,6 +1689,16 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     portDraft = ''
     portDirty = false
     portError: string | null = null
+    retentionDraft = String(DEFAULT_ACTIVITY_RETENTION_DAYS)
+    retentionDirty = false
+    retentionError: string | null = null
+    clearLogsConfirming = false
+    activityStats: ActivityLogStats
+    historySpaces: ActivitySpaceSummary[] = []
+    historyEntries: ActivityLogEntry[] = []
+    historySpaceFilter = ''
+    historySearch = ''
+    expandedHistoryId: string | null = null
     activeSnippet: ClientSnippetTab = 'claude'
     copied = false
     endpointCopied = false
@@ -1268,6 +1715,7 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     private readonly subs = new Subscription()
     private unsubMcp: (() => void) | null = null
     private unsubSpace: (() => void) | null = null
+    private unsubActivityLog: (() => void) | null = null
     private copyResetTimer: ReturnType<typeof setTimeout> | null = null
     private endpointCopyResetTimer: ReturnType<typeof setTimeout> | null = null
     private aiBatchResetTimer: ReturnType<typeof setTimeout> | null = null
@@ -1279,8 +1727,10 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
     ) {
         this.cfg = this.bridge.getConfig()
         this.portDraft = String(this.cfg.mcpPort)
+        this.retentionDraft = String(this.cfg.activityRetentionDays)
         this.customLocaleDraft = this.cfg.customLocaleJson
         this.mcpStatus = this.bridge.mcpServer.getStatus()
+        this.activityStats = this.bridge.getActivityLogStats()
         this.refreshThemeSummary()
     }
 
@@ -1288,6 +1738,7 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
         this.refreshSpaces()
         this.refreshThemeSummary()
         this.refreshMcpClients()
+        this.refreshActivityHistory()
         this.unsubMcp = this.bridge.mcpServer.subscribeStatus(status => {
             this.zone.run(() => {
                 this.mcpStatus = status
@@ -1296,6 +1747,12 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
         this.unsubSpace = this.bridge.spaceManager.subscribe(() => {
             this.zone.run(() => {
                 this.refreshSpaces()
+                this.refreshActivityHistory()
+            })
+        })
+        this.unsubActivityLog = this.bridge.activityLog.subscribe(() => {
+            this.zone.run(() => {
+                this.refreshActivityHistory()
             })
         })
         this.subs.add(this.bridge.config.changed$.subscribe(() => {
@@ -1304,11 +1761,15 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
                 if (!this.portDirty) {
                     this.portDraft = String(this.cfg.mcpPort)
                 }
+                if (!this.retentionDirty) {
+                    this.retentionDraft = String(this.cfg.activityRetentionDays)
+                }
                 if (!this.localeEditorOpen) {
                     this.customLocaleDraft = this.cfg.customLocaleJson
                 }
                 this.refreshThemeSummary()
                 this.refreshMcpClients()
+                this.refreshActivityHistory()
             })
         }))
         if (this.bridge.themes?.themeChanged$) {
@@ -1327,6 +1788,7 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
         this.subs.unsubscribe()
         this.unsubMcp?.()
         this.unsubSpace?.()
+        this.unsubActivityLog?.()
         if (this.copyResetTimer) {
             clearTimeout(this.copyResetTimer)
             this.copyResetTimer = null
@@ -1707,5 +2169,121 @@ export class TabbySpaceSettingsTabComponent implements OnInit, OnDestroy {
         const palette = this.bridge.getActiveThemePalette()
         this.activeSchemeName = palette?.schemeName ?? this.bridge.getActiveColorSchemeName()
         this.activeThemePreview = palette?.preview ?? null
+    }
+
+    get retentionChanged (): boolean {
+        return this.retentionDraft.trim() !== String(this.cfg.activityRetentionDays)
+    }
+
+    get activityStatsText (): string {
+        return this.t('settings.activityStatsSummary', {
+            spaces: this.activityStats.spaceCount,
+            count: this.activityStats.totalEntries,
+            size: formatBytesCompact(this.activityStats.fileSizeBytes) || '0 B',
+        })
+    }
+
+    setRetentionPreset (days: number): void {
+        this.retentionError = null
+        this.retentionDirty = false
+        this.retentionDraft = String(days)
+        this.cfg.activityRetentionDays = days
+        this.bridge.updateConfig({ activityRetentionDays: days }, false)
+        this.refreshActivityHistory()
+        this.notifications.notice(this.t('settings.retentionApplied', { days }))
+    }
+
+    applyRetention (): void {
+        const parsed = parseRetentionDays(this.retentionDraft)
+        if (parsed === null) {
+            this.retentionError = this.t('settings.retentionCustomInvalid')
+            return
+        }
+        this.setRetentionPreset(parsed)
+    }
+
+    async copyActivityLogPath (): Promise<void> {
+        if (!this.activityStats.filePath) {
+            return
+        }
+        try {
+            await navigator.clipboard.writeText(this.activityStats.filePath)
+            this.notifications.notice(this.t('settings.copySuccess'))
+        } catch {
+            this.notifications.error(this.t('settings.copyFailed'))
+        }
+    }
+
+    pruneActivityLogs (): void {
+        const { removed } = this.bridge.pruneActivityLog()
+        this.refreshActivityHistory()
+        this.notifications.notice(this.t('settings.pruneDoneNotice', { count: removed }))
+    }
+
+    confirmClearActivityLogs (): void {
+        const { removed } = this.bridge.clearActivityLog()
+        this.clearLogsConfirming = false
+        this.expandedHistoryId = null
+        this.refreshActivityHistory()
+        this.notifications.notice(this.t('settings.clearLogsDoneNotice', { count: removed }))
+    }
+
+    refreshActivityHistory (): void {
+        const liveIds = new Set(this.bridge.spaceManager.listSpaces().map(s => s.id))
+        this.activityStats = this.bridge.getActivityLogStats()
+        this.historySpaces = this.bridge.activityLog.listSpaceSummaries(liveIds)
+        if (this.historySpaceFilter && !this.historySpaces.some(s => s.spaceId === this.historySpaceFilter)) {
+            this.historySpaceFilter = ''
+        }
+        this.historyEntries = this.bridge.activityLog.query({
+            spaceId: this.historySpaceFilter || undefined,
+            search: this.historySearch,
+            limit: 50,
+        })
+    }
+
+    toggleHistoryEntry (id: string): void {
+        this.expandedHistoryId = this.expandedHistoryId === id ? null : id
+    }
+
+    formatEntryTime (ts: number): string {
+        return `${formatDateKey(ts).slice(5)} ${formatClockTime(ts)}`
+    }
+
+    formatEntrySpace (entry: ActivityLogEntry): string {
+        const live = this.bridge.spaceManager.getSpace(entry.spaceId)
+        return live ? entry.spaceName : `${entry.spaceName} [${this.t('timeline.spaceClosedTag')}]`
+    }
+
+    formatEntryDuration (ms: number | null): string {
+        return formatDurationCompact(ms)
+    }
+
+    formatEntryStatus (entry: ActivityLogEntry): string {
+        return getStatusBadgeLabel(entry, this.bridge.t.bind(this.bridge))
+    }
+
+    isHistoryError (entry: ActivityLogEntry): boolean {
+        return entry.status === 'error'
+            || (entry.actionKind === 'exec' && entry.exitCode !== null && entry.exitCode !== 0)
+    }
+
+    async copyHistoryText (text: string): Promise<void> {
+        try {
+            await navigator.clipboard.writeText(text)
+            this.notifications.notice(this.t('settings.copySuccess'))
+        } catch {
+            this.notifications.error(this.t('settings.copyFailed'))
+        }
+    }
+
+    entryStatusClass (entry: ActivityLogEntry): Record<string, boolean> {
+        const isErr = this.isHistoryError(entry)
+        return {
+            'is-ok': !isErr && entry.status === 'ok',
+            'is-run': entry.status === 'running',
+            'is-warn': entry.status === 'timeout' || entry.status === 'denied',
+            'is-err': isErr,
+        }
     }
 }

@@ -255,18 +255,31 @@ function readJsonObject (filePath: string): Record<string, unknown> {
 }
 
 function writeFileAtomic (filePath: string, content: string, sensitive: boolean): void {
+    try {
+        const targetStat = fs.lstatSync(filePath)
+        if (targetStat.isSymbolicLink()) {
+            throw new Error(`Refusing to overwrite symbolic link config: ${filePath}`)
+        }
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw err
+        }
+    }
     const dir = path.dirname(filePath)
-    fs.mkdirSync(dir, { recursive: true })
+    fs.mkdirSync(dir, { recursive: true, ...(sensitive ? { mode: 0o700 } : {}) })
     let mode = sensitive ? 0o600 : 0o644
     try {
-        const existing = fs.statSync(filePath)
+        const existing = fs.lstatSync(filePath)
         mode = sensitive ? 0o600 : (existing.mode & 0o777)
     } catch {
         // New file uses default permissions.
     }
     const tmp = path.join(dir, `.tabby-space-${randomUUID()}.tmp`)
     try {
-        fs.writeFileSync(tmp, content, { encoding: 'utf8', mode })
+        fs.writeFileSync(tmp, content, { encoding: 'utf8', mode, flag: 'wx' })
+        if (sensitive && process.platform !== 'win32') {
+            fs.chmodSync(tmp, 0o600)
+        }
         fs.renameSync(tmp, filePath)
     } catch (err) {
         try {

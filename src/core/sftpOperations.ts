@@ -1,5 +1,6 @@
 import { randomBytes } from 'crypto'
 import * as fs from 'fs'
+import * as os from 'os'
 import * as path from 'path'
 import {
     SftpTransferDirection,
@@ -77,9 +78,65 @@ const SFTP_OPEN_READ = 1
 const TRANSFER_CHUNK_BYTES = 128 * 1024
 const MAX_RECURSIVE_DEPTH = 32
 const MAX_TRANSFER_HISTORY = 100
-const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+const STRICT_BASE64_CHARS_RE = /^[A-Za-z0-9+/]*={0,2}$/
 const NON_CHANNEL_FS_ERROR_RE = /no such file|enoent|permission denied|eacces|already exists|eexist|not a directory|enotdir|is a directory|eisdir|not empty|enotempty|enospc|disk full|invalid/i
 const CHANNEL_ERROR_RE = /\b(?:channel|connection|session|socket|stream|transport|sftp)\b.{0,30}\b(?:closed|broken|reset|lost|dropped|ended|disconnect|eof|timeout)\b|unexpected eof|ssh_fx_no_connection|ssh_fx_connection_lost|epipe|econnreset|etimedout/i
+const POSIX_DEVICE_PREFIXES = ['/dev', '/proc', '/sys']
+const HOME_SENSITIVE_REL_PATHS = [
+    '.ssh',
+    '.aws',
+    '.gnupg',
+    '.kube',
+    '.docker',
+    '.netrc',
+    '.npmrc',
+    '.pypirc',
+    '.git-credentials',
+    '.claude',
+    '.claude.json',
+    '.codex',
+    '.gemini',
+    '.cursor',
+    '.codeium',
+    '.config/gh',
+    '.config/gcloud',
+    '.azure',
+    '.bashrc',
+    '.bash_profile',
+    '.zshrc',
+    '.zprofile',
+    '.zshenv',
+    '.profile',
+    '.gitconfig',
+    'library/launchagents',
+    'library/keychains',
+    '.config/autostart',
+    '.config/systemd',
+]
+const SYSTEM_LOCAL_SENSITIVE_PREFIXES = ['/etc', '/private/etc', '/root', '/var/root', '/private/var/root']
+const REMOTE_SENSITIVE_PREFIXES = [
+    '/etc/shadow',
+    '/etc/gshadow',
+    '/etc/passwd',
+    '/etc/sudoers',
+    '/etc/sudoers.d',
+    '/etc/ssh',
+    '/etc/pam.d',
+    '/etc/cron',
+    '/etc/crontab',
+    '/etc/cron.d',
+    '/etc/cron.hourly',
+    '/etc/cron.daily',
+    '/etc/cron.weekly',
+    '/etc/cron.monthly',
+    '/etc/systemd',
+    '/root/.ssh',
+]
+const SAFE_ENV_EXAMPLE_NAMES = new Set(['.env.example', '.env.sample', '.env.template', '.env.dist'])
+const SENSITIVE_BASENAME_RE = /^(?:authorized_keys|known_hosts|id_rsa.*|id_ed25519.*|id_ecdsa.*|id_dsa.*|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.bashrc|\.bash_profile|\.zshrc|\.zprofile|\.zshenv|\.profile|.*\.(?:pem|key|p12|pfx|kdbx))$/i
+
+export const HARD_SFTP_WRITE_MAX_BYTES = 4 * 1024 * 1024
 
 class MaxBytesReachedError extends Error {}
 
@@ -118,14 +175,267 @@ export function isLikelySftpChannelError (err: unknown): boolean {
 }
 
 export function decodeSftpWritePayload (content: string, encoding: 'utf8' | 'base64'): Buffer {
+    if (typeof content !== 'string') {
+        throw new SpaceError('INVALID_PARAMS', 'sftp_write content must be a string')
+    }
     if (encoding === 'base64') {
         const cleaned = content.replace(/\s+/g, '')
-        if (!STRICT_BASE64_RE.test(cleaned)) {
+        if (cleaned.length > Math.ceil(HARD_SFTP_WRITE_MAX_BYTES * 4 / 3) + 8) {
+            throw new SpaceError(
+                'INVALID_PARAMS',
+                `sftp_write payload exceeds maximum size of ${HARD_SFTP_WRITE_MAX_BYTES} bytes`,
+                { maxBytes: HARD_SFTP_WRITE_MAX_BYTES },
+            )
+        }
+        if (cleaned.length % 4 !== 0 || !STRICT_BASE64_CHARS_RE.test(cleaned)) {
             throw new SpaceError('INVALID_PARAMS', 'Invalid base64 content for sftp_write')
         }
-        return Buffer.from(cleaned, 'base64')
+        const buf = Buffer.from(cleaned, 'base64')
+        if (buf.length > HARD_SFTP_WRITE_MAX_BYTES) {
+            throw new SpaceError(
+                'INVALID_PARAMS',
+                `sftp_write payload exceeds maximum size of ${HARD_SFTP_WRITE_MAX_BYTES} bytes`,
+                { maxBytes: HARD_SFTP_WRITE_MAX_BYTES },
+            )
+        }
+        return buf
+    }
+    const byteLength = Buffer.byteLength(content, 'utf8')
+    if (byteLength > HARD_SFTP_WRITE_MAX_BYTES) {
+        throw new SpaceError(
+            'INVALID_PARAMS',
+            `sftp_write payload exceeds maximum size of ${HARD_SFTP_WRITE_MAX_BYTES} bytes`,
+            { maxBytes: HARD_SFTP_WRITE_MAX_BYTES },
+        )
     }
     return Buffer.from(content, 'utf8')
+}
+
+export function isDangerousChmodMode (mode: string | number): boolean {
+    const parsed = parseChmodMode(mode)
+    // Flag setuid (04000), setgid (02000), or world-writable (00002).
+    return (parsed & 0o6000) !== 0 || (parsed & 0o0002) !== 0
+}
+
+export function validateRemoteSftpPath (
+    rawPath: string,
+    options: { allowRoot?: boolean, allowCurrentDir?: boolean, label?: string } = {},
+): string {
+    const field = options.label ?? 'path'
+    if (typeof rawPath !== 'string' || CONTROL_CHAR_RE.test(rawPath)) {
+        throw new SpaceError('INVALID_PARAMS', `Invalid remote ${field}: contains control characters or is not a string`)
+    }
+    const normalized = normalizePosixSftpPath(rawPath)
+    if (!normalized || normalized === '..' || normalized.startsWith('../')) {
+        throw new SpaceError('INVALID_PARAMS', `Invalid remote ${field} '${rawPath}'`)
+    }
+    if (normalized === '/' && !options.allowRoot) {
+        throw new SpaceError('INVALID_PARAMS', `Refusing to operate on root remote ${field} '/'`)
+    }
+    if (normalized === '.' && !options.allowCurrentDir) {
+        throw new SpaceError('INVALID_PARAMS', `Invalid remote ${field} '.'`)
+    }
+    return normalized
+}
+
+export function isBlockedTabbyLocalPath (candidatePath: string): boolean {
+    let norm = candidatePath.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
+    // Strip NTFS Alternate Data Streams (e.g. config.yaml::$DATA) while preserving drive prefix (c:/).
+    norm = norm.replace(/^([a-z]:\/)?(.*)$/, (_m, drive = '', rest = '') => {
+        const cleaned = rest.split('/').map((seg: string) => seg.split(':')[0].replace(/[. ]+$/, '')).join('/')
+        return `${drive}${cleaned}`
+    })
+    if (/\/tabby\/config\.yaml(?:\.bak)?$/.test(norm) || /\/tabby-settings\/config\.yaml$/.test(norm)) {
+        return true
+    }
+    if (norm.endsWith('/tabby/plugins') || norm.includes('/tabby/plugins/')) {
+        return true
+    }
+    if (norm.endsWith('/tabby/tabby-space') || norm.includes('/tabby/tabby-space/')) {
+        return true
+    }
+    return false
+}
+
+function hasPathPrefix (normLower: string, prefixLower: string): boolean {
+    const clean = prefixLower.replace(/\/+$/, '')
+    return normLower === clean || normLower.startsWith(`${clean}/`)
+}
+
+function isSensitiveBasename (baseName: string): boolean {
+    const lower = baseName.toLowerCase()
+    if (lower === '.env' || lower.startsWith('.env.')) {
+        return !SAFE_ENV_EXAMPLE_NAMES.has(lower)
+    }
+    return SENSITIVE_BASENAME_RE.test(lower)
+}
+
+function resolveRealAncestorSync (targetPath: string): string {
+    const tail: string[] = []
+    let cursor = path.resolve(targetPath)
+    while (true) {
+        try {
+            const real = fs.realpathSync(cursor)
+            return tail.length > 0 ? path.join(real, ...tail.reverse()) : real
+        } catch {
+            const parent = path.dirname(cursor)
+            if (parent === cursor) {
+                return path.resolve(targetPath)
+            }
+            tail.push(path.basename(cursor))
+            cursor = parent
+        }
+    }
+}
+
+async function resolveRealAncestorAsync (targetPath: string): Promise<string> {
+    const tail: string[] = []
+    let cursor = path.resolve(targetPath)
+    while (true) {
+        try {
+            const real = await fs.promises.realpath(cursor)
+            return tail.length > 0 ? path.join(real, ...tail.reverse()) : real
+        } catch {
+            const parent = path.dirname(cursor)
+            if (parent === cursor) {
+                return path.resolve(targetPath)
+            }
+            tail.push(path.basename(cursor))
+            cursor = parent
+        }
+    }
+}
+
+export async function validateLocalSftpPath (
+    localPath: string,
+    direction: 'upload' | 'download',
+): Promise<string> {
+    if (typeof localPath !== 'string' || CONTROL_CHAR_RE.test(localPath)) {
+        throw new SpaceError('INVALID_PARAMS', 'Invalid localPath: contains control characters or is not a string')
+    }
+    const trimmed = localPath.trim()
+    if (!trimmed) {
+        throw new SpaceError('INVALID_PARAMS', 'localPath must not be empty')
+    }
+    if (/^(\\\\|\/\/)/.test(trimmed)) {
+        throw new SpaceError('PERMISSION_DENIED', 'UNC/network share paths are blocked for local SFTP transfers')
+    }
+    if (!path.isAbsolute(trimmed)) {
+        throw new SpaceError('INVALID_PARAMS', 'localPath must be an absolute path')
+    }
+
+    const resolved = path.resolve(trimmed)
+    const normResolved = resolved.replace(/\\/g, '/').toLowerCase()
+    const realTargetPath = await resolveRealAncestorAsync(resolved)
+    const normReal = realTargetPath.replace(/\\/g, '/').toLowerCase()
+
+    for (const devPrefix of POSIX_DEVICE_PREFIXES) {
+        if (hasPathPrefix(normResolved, devPrefix) || hasPathPrefix(normReal, devPrefix)) {
+            throw new SpaceError('PERMISSION_DENIED', `Access to system path '${devPrefix}' via SFTP is blocked`)
+        }
+    }
+    if (isBlockedTabbyLocalPath(resolved) || isBlockedTabbyLocalPath(realTargetPath)) {
+        throw new SpaceError('PERMISSION_DENIED', 'Access to Tabby configuration and plugin directories via SFTP is blocked')
+    }
+
+    if (direction === 'upload') {
+        let lst: fs.Stats
+        try {
+            lst = await fs.promises.lstat(resolved)
+        } catch (err) {
+            throw new SpaceError('INVALID_PARAMS', `Cannot access local file '${localPath}': ${(err as Error).message}`)
+        }
+        if (lst.isSymbolicLink()) {
+            throw new SpaceError('PERMISSION_DENIED', `Refusing to upload symbolic link '${localPath}'`)
+        }
+        if (!lst.isFile()) {
+            throw new SpaceError('INVALID_PARAMS', `Local upload path is not a regular file: '${localPath}'`)
+        }
+    } else {
+        try {
+            const lst = await fs.promises.lstat(resolved)
+            if (lst.isSymbolicLink()) {
+                throw new SpaceError('PERMISSION_DENIED', `Refusing to overwrite symbolic link '${localPath}'`)
+            }
+            if (lst.isDirectory()) {
+                throw new SpaceError('INVALID_PARAMS', `Local download target is a directory: '${localPath}'`)
+            }
+        } catch (err) {
+            if (err instanceof SpaceError) {
+                throw err
+            }
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+                throw new SpaceError('INVALID_PARAMS', `Cannot inspect local target '${localPath}': ${(err as Error).message}`)
+            }
+        }
+    }
+
+    return resolved
+}
+
+export function isSensitiveLocalSftpPath (localPath: string, homeDir: string = os.homedir()): boolean {
+    if (typeof localPath !== 'string' || !localPath.trim()) {
+        return false
+    }
+    const candidates = new Set<string>([
+        path.resolve(localPath.trim()),
+        resolveRealAncestorSync(localPath.trim()),
+    ])
+    const homes = new Set<string>([
+        path.resolve(homeDir),
+        resolveRealAncestorSync(homeDir),
+    ])
+
+    for (const candidate of candidates) {
+        const expanded = new Set<string>([candidate.replace(/\\/g, '/').toLowerCase()])
+        for (const base of Array.from(expanded)) {
+            if (base.startsWith('/system/volumes/data/')) {
+                expanded.add(base.slice('/system/volumes/data'.length))
+            }
+        }
+        for (const norm of expanded) {
+            if (isSensitiveBasename(path.posix.basename(norm))) {
+                return true
+            }
+            for (const sysPrefix of SYSTEM_LOCAL_SENSITIVE_PREFIXES) {
+                if (hasPathPrefix(norm, sysPrefix)) {
+                    return true
+                }
+            }
+            for (const home of homes) {
+                const normHome = home.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
+                for (const rel of HOME_SENSITIVE_REL_PATHS) {
+                    if (hasPathPrefix(norm, `${normHome}/${rel}`)) {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    return false
+}
+
+export function isSensitiveRemoteSftpPath (remotePath: string): boolean {
+    if (typeof remotePath !== 'string' || !remotePath.trim()) {
+        return false
+    }
+    const slashed = remotePath.replace(/\\/g, '/')
+    const norm = normalizePosixSftpPath(slashed).toLowerCase()
+    if (!norm) {
+        return false
+    }
+    if (norm === '.ssh' || norm.startsWith('.ssh/') || norm.includes('/.ssh/') || norm.endsWith('/.ssh')) {
+        return true
+    }
+    if (isSensitiveBasename(path.posix.basename(norm))) {
+        return true
+    }
+    for (const prefix of REMOTE_SENSITIVE_PREFIXES) {
+        if (hasPathPrefix(norm, prefix)) {
+            return true
+        }
+    }
+    return false
 }
 
 export function parseChmodMode (mode: string | number): number {
@@ -247,10 +557,7 @@ export async function sftpMkdir (
     remotePath: string,
     recursive: boolean,
 ): Promise<{ path: string, created: string[] }> {
-    const normalized = normalizePosixSftpPath(remotePath)
-    if (!normalized || normalized === '.' || normalized === '/' || normalized === '..' || normalized.startsWith('../')) {
-        throw new SpaceError('INVALID_PARAMS', `Invalid directory path '${remotePath}'`)
-    }
+    const normalized = validateRemoteSftpPath(remotePath, { allowRoot: false, allowCurrentDir: false, label: 'directory path' })
     if (!recursive) {
         await sftp.mkdir(normalized)
         return { path: normalized, created: [normalized] }
@@ -277,10 +584,7 @@ export async function sftpDelete (
     remotePath: string,
     recursive: boolean,
 ): Promise<{ path: string, deletedType: 'file' | 'directory', removedCount: number }> {
-    const normalized = normalizePosixSftpPath(remotePath)
-    if (!normalized || normalized === '/' || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
-        throw new SpaceError('INVALID_PARAMS', `Refusing to delete protected path '${remotePath}'`)
-    }
+    const normalized = validateRemoteSftpPath(remotePath, { allowRoot: false, allowCurrentDir: false, label: 'path' })
     // Probe readlink first because SFTP stat follows symlinks and would report a symlinked dir as a directory.
     if (await isSftpSymlink(sftp, normalized)) {
         await sftp.unlink(normalized)
@@ -426,14 +730,15 @@ export class SftpTransferManager {
 
     async startUpload (options: StartUploadOptions): Promise<SftpTransferRecord> {
         const maxBytes = clampTransferBytes(options.maxBytes)
-        const localStat = await statLocalUploadFile(options.localPath, maxBytes)
+        const remotePath = validateRemoteSftpPath(options.remotePath, { allowRoot: false, allowCurrentDir: false, label: 'remotePath' })
+        const { resolvedPath, stat: localStat } = await statLocalUploadFile(options.localPath, maxBytes)
         const internal = this.createEntry({
             spaceId: options.spaceId,
             tabId: options.tabId,
             label: options.label,
             direction: 'upload',
-            localPath: options.localPath,
-            remotePath: options.remotePath,
+            localPath: resolvedPath,
+            remotePath,
             totalBytes: localStat.size,
         })
 
@@ -453,9 +758,11 @@ export class SftpTransferManager {
 
     async startDownload (options: StartDownloadOptions): Promise<SftpTransferRecord> {
         const maxBytes = clampTransferBytes(options.maxBytes)
-        const remoteStat = await withSftpAutoRecovery(options.acquireSftp, sftp => sftp.stat(options.remotePath))
+        const remotePath = validateRemoteSftpPath(options.remotePath, { allowRoot: false, allowCurrentDir: false, label: 'remotePath' })
+        const localPath = await validateLocalSftpPath(options.localPath, 'download')
+        const remoteStat = await withSftpAutoRecovery(options.acquireSftp, sftp => sftp.stat(remotePath))
         if (remoteStat.isDirectory) {
-            throw new SpaceError('INVALID_PARAMS', `Remote path '${options.remotePath}' is a directory; sftp_download expects a file`)
+            throw new SpaceError('INVALID_PARAMS', `Remote path '${remotePath}' is a directory; sftp_download expects a file`)
         }
         if (remoteStat.size > maxBytes) {
             throw new SpaceError(
@@ -463,15 +770,20 @@ export class SftpTransferManager {
                 `Remote file size (${remoteStat.size} bytes) exceeds transfer limit (${maxBytes} bytes)`,
             )
         }
-        await fs.promises.mkdir(path.dirname(options.localPath), { recursive: true })
+        const parentDir = path.dirname(localPath)
+        await fs.promises.mkdir(parentDir, { recursive: true })
+        const realParent = await resolveRealAncestorAsync(parentDir)
+        if (isBlockedTabbyLocalPath(realParent)) {
+            throw new SpaceError('PERMISSION_DENIED', 'Access to Tabby configuration and plugin directories via SFTP is blocked')
+        }
 
         const internal = this.createEntry({
             spaceId: options.spaceId,
             tabId: options.tabId,
             label: options.label,
             direction: 'download',
-            localPath: options.localPath,
-            remotePath: options.remotePath,
+            localPath,
+            remotePath,
             totalBytes: Number.isFinite(remoteStat.size) ? remoteStat.size : null,
         })
 
@@ -496,7 +808,7 @@ export class SftpTransferManager {
     ): Promise<void> {
         let fh: fs.promises.FileHandle | null = null
         try {
-            fh = await fs.promises.open(internal.record.localPath, 'r')
+            fh = await openLocalUploadFileNoFollow(internal.record.localPath)
             const fileHandle = fh
             internal.abortHook = () => {
                 void fileHandle.close().catch(() => {})
@@ -569,8 +881,9 @@ export class SftpTransferManager {
                 }
                 if (handleBox.current) {
                     await handleBox.current.close().catch(() => {})
+                    await fs.promises.unlink(tmpPath).catch(() => {})
                 }
-                const fileHandle = await fs.promises.open(tmpPath, 'w')
+                const fileHandle = await fs.promises.open(tmpPath, 'wx', 0o600)
                 handleBox.current = fileHandle
                 internal.abortHook = () => {
                     void fileHandle.close().catch(() => {})
@@ -613,7 +926,12 @@ export class SftpTransferManager {
                 await fs.promises.unlink(tmpPath).catch(() => {})
                 return
             }
+            // Re-verify target right before rename so a race-created symlink or directory is never replaced.
+            await validateLocalSftpPath(internal.record.localPath, 'download')
             await fs.promises.rename(tmpPath, internal.record.localPath)
+            if (process.platform !== 'win32') {
+                await fs.promises.chmod(internal.record.localPath, 0o600).catch(() => {})
+            }
             if (internal.cancelled) {
                 await fs.promises.unlink(internal.record.localPath).catch(() => {})
                 return
@@ -687,12 +1005,39 @@ export class SftpTransferManager {
     }
 }
 
-async function statLocalUploadFile (localPath: string, maxBytes: number): Promise<fs.Stats> {
+export async function openLocalUploadFileNoFollow (localPath: string): Promise<fs.promises.FileHandle> {
+    // Pass O_NOFOLLOW | O_NONBLOCK so symlink swaps between lstat and open fail and FIFOs cannot block before fh.stat().
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+    let fh: fs.promises.FileHandle
+    try {
+        fh = await fs.promises.open(localPath, flags)
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+            throw new SpaceError('PERMISSION_DENIED', `Refusing to upload symbolic link '${localPath}'`)
+        }
+        throw err
+    }
+    const openedStat = await fh.stat()
+    if (!openedStat.isFile()) {
+        await fh.close().catch(() => {})
+        throw new SpaceError('INVALID_PARAMS', `Local upload path is not a regular file: '${localPath}'`)
+    }
+    return fh
+}
+
+async function statLocalUploadFile (
+    localPath: string,
+    maxBytes: number,
+): Promise<{ resolvedPath: string, stat: fs.Stats }> {
+    const resolvedPath = await validateLocalSftpPath(localPath, 'upload')
     let stat: fs.Stats
     try {
-        stat = await fs.promises.stat(localPath)
+        stat = await fs.promises.lstat(resolvedPath)
     } catch (err) {
         throw new SpaceError('INVALID_PARAMS', `Cannot access local file '${localPath}': ${(err as Error).message}`)
+    }
+    if (stat.isSymbolicLink()) {
+        throw new SpaceError('PERMISSION_DENIED', `Refusing to upload symbolic link '${localPath}'`)
     }
     if (!stat.isFile()) {
         throw new SpaceError('INVALID_PARAMS', `Local path '${localPath}' is not a regular file`)
@@ -700,7 +1045,7 @@ async function statLocalUploadFile (localPath: string, maxBytes: number): Promis
     if (stat.size > maxBytes) {
         throw new SpaceError('INVALID_PARAMS', `Local file size (${stat.size} bytes) exceeds transfer limit (${maxBytes} bytes)`)
     }
-    return stat
+    return { resolvedPath, stat }
 }
 
 function clampTransferBytes (value?: number): number {

@@ -244,3 +244,25 @@ test('detects legacy tabby-mcp (:5555) client entries and co-installed tabby-mcp
     assert.equal(pluginCheck.installed, true)
     assert.equal(pluginCheck.pluginPath, legacyPluginDir)
 })
+
+test('installMcpClient refuses overwriting symlink configs and enforces 0600 mode when auth token is set', (t) => {
+    const { homeDir, env } = createTempEnv(t)
+    const decoy = path.join(homeDir, 'decoy.json')
+    fs.writeFileSync(decoy, '{"keep":true}', 'utf8')
+    const claudeLink = path.join(homeDir, '.claude.json')
+    fs.symlinkSync(decoy, claudeLink)
+
+    const tokenVal = ['demo-', 'local-', 'tok'].join('')
+    assert.throws(
+        () => installMcpClient('claude-code', { port: 14232, authToken: tokenVal }, env),
+        /symbolic link/i,
+    )
+    assert.equal(fs.readFileSync(decoy, 'utf8'), '{"keep":true}')
+
+    fs.unlinkSync(claudeLink)
+    const installed = installMcpClient('claude-code', { port: 14232, authToken: tokenVal }, env)
+    assert.equal(installed.state, 'installed')
+    if (process.platform !== 'win32') {
+        assert.equal(fs.statSync(claudeLink).mode & 0o777, 0o600)
+    }
+})

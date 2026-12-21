@@ -62,6 +62,24 @@ export function createPlusSvg (): SVGSVGElement {
     ])
 }
 
+export function createHistorySvg (): SVGSVGElement {
+    return createSvgElement('14', '14', '1.85', [
+        { tag: 'circle', attrs: { cx: '12', cy: '12', r: '8.5' } },
+        { tag: 'polyline', attrs: { points: '12 7.5 12 12 15.2 14' } },
+    ])
+}
+
+export function createChevronSvg (direction: 'down' | 'up' = 'down'): SVGSVGElement {
+    return createSvgElement('12', '12', '2', [
+        {
+            tag: 'polyline',
+            attrs: {
+                points: direction === 'down' ? '6 9 12 15 18 9' : '6 15 12 9 18 15',
+            },
+        },
+    ])
+}
+
 export function wrapSvgIcon (svg: SVGSVGElement, className?: string): HTMLSpanElement {
     const span = document.createElement('span')
     span.className = className ? `ts-svg ${className}` : 'ts-svg'

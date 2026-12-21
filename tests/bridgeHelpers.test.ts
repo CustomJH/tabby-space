@@ -11,6 +11,7 @@ import {
     PaneOwnershipEntry,
     parseQuickConnectQuery,
     QuickConnectProviderLike,
+    repairQuickConnectProfile,
     requiresMandatoryUserApproval,
     resolveAgentRequestedApprovalOverride,
     resolveQuickConnectFromProviders,
@@ -461,17 +462,46 @@ test('AI mode terminal lock blocks user input, paste, close, and hotkeys until e
     assert.deepEqual(receivedInputs, ['echo from-agent\r', 'whoami\r', 'clipboard-text'])
     assert.equal(await topTab.canClose(), false)
 
-    // 5) Window capture key policy blocks terminal typing & shortcuts while keeping overlay chrome buttons keyboard-accessible.
+    // 5) Window capture key policy blocks terminal typing & shortcuts while keeping overlay chrome & drawer controls usable.
     const terminalTarget = { closest: () => null }
     const barButtonTarget = { closest: (sel: string) => (sel.includes('.ts-agent-bar') ? {} : null) }
+    const hudButtonTarget = { closest: (sel: string) => (sel.includes('.ts-agent-hud') ? {} : null) }
+    const drawerTarget = { closest: (sel: string) => (sel === '.ts-timeline-drawer' ? {} : null) }
+    const drawerInputTarget = {
+        closest: (sel: string) => (sel === '.ts-timeline-drawer' || sel.includes('.ts-timeline-drawer input') ? {} : null),
+    }
     assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'a', {}), false)
     assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'Enter', {}), false)
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'Escape', {}), false)
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'Escape', {}, { timelineOpen: true }), true)
     assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'c', { ctrlKey: true }), false)
     assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'v', { metaKey: true }), false)
     assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'w', { metaKey: true }), false)
     assert.equal(shouldAllowKeyInAiLockedView(barButtonTarget, 'Enter', {}), true)
     assert.equal(shouldAllowKeyInAiLockedView(barButtonTarget, ' ', {}), true)
     assert.equal(shouldAllowKeyInAiLockedView(barButtonTarget, 'Tab', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(hudButtonTarget, 'Enter', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerInputTarget, 'a', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerInputTarget, 'Backspace', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerInputTarget, 'Escape', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'c', { metaKey: true }), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'a', { ctrlKey: true }), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'ArrowDown', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'ArrowUp', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'PageDown', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'PageUp', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'Home', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'End', {}), true)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'ArrowDown', { metaKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'PageDown', { ctrlKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'ArrowDown', {}), false)
+    assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'PageDown', {}), false)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 't', { metaKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'Tab', { ctrlKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerInputTarget, 't', { metaKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerInputTarget, 'Tab', { ctrlKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerTarget, 'w', { metaKey: true }), false)
+    assert.equal(shouldAllowKeyInAiLockedView(drawerInputTarget, 'w', { ctrlKey: true }), false)
     assert.equal(shouldAllowKeyInAiLockedView(terminalTarget, 'q', { metaKey: true }), true)
 
     // 6) Disposal restores original terminal and tab methods cleanly.
@@ -633,4 +663,26 @@ test('resolveSpaceBoundTabSelection prevents space hijacking on tab close, tab c
         }),
         { keepSpaceId: 'space-u2', redirectToTabId: 'tab-u2-1' },
     )
+})
+
+test('parseQuickConnectQuery blocks option/control/password injection and requires mandatory approval for quick_connect and SFTP guardrails', () => {
+    const withCredsUri = ['ssh://ops', ':demo', '@10.0.0.5:22'].join('')
+    const withCredsBare = ['ops', ':demo', '@10.0.0.5'].join('')
+    assert.equal(parseQuickConnectQuery('-oProxyCommand=sh'), null)
+    assert.equal(parseQuickConnectQuery('ssh://-oProxyCommand=sh'), null)
+    assert.equal(parseQuickConnectQuery('ops@-oProxyCommand=sh'), null)
+    assert.equal(parseQuickConnectQuery(withCredsUri), null)
+    assert.equal(parseQuickConnectQuery(withCredsBare), null)
+    assert.equal(parseQuickConnectQuery('ops@10.0.0.5\n-oProxy'), null)
+    assert.equal(parseQuickConnectQuery('ops@10.0.0.5 22'), null)
+    assert.deepEqual(parseQuickConnectQuery('ops@10.0.0.5:2222')?.query, 'ops@10.0.0.5:2222')
+    assert.deepEqual(parseQuickConnectQuery('ssh://ops@10.0.0.5:2222')?.query, 'ops@10.0.0.5:2222')
+
+    assert.equal(requiresMandatoryUserApproval({ action: 'quick_connect' }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'sftp_guardrail', sensitivePath: true }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'sftp_guardrail', dangerousChmod: true }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'sftp_guardrail', sensitivePath: false, dangerousChmod: false }), false)
+    assert.equal(repairQuickConnectProfile({ type: 'ssh', options: { host: '10.0.0.5', port: -22 } }), null)
+    assert.equal(repairQuickConnectProfile({ type: 'ssh', options: { host: '::1', port: 99999 } }), null)
+    assert.equal(repairQuickConnectProfile({ type: 'ssh', options: { host: '10.0.0.5', port: 2222 } })?.options && (repairQuickConnectProfile({ type: 'ssh', options: { host: '10.0.0.5', port: 2222 } })!.options as { port: number }).port, 2222)
 })

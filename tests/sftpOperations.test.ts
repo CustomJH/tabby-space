@@ -4,6 +4,13 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import test from 'node:test'
 import {
+    decodeSftpWritePayload,
+    HARD_SFTP_WRITE_MAX_BYTES,
+    isBlockedTabbyLocalPath,
+    isDangerousChmodMode,
+    isSensitiveLocalSftpPath,
+    isSensitiveRemoteSftpPath,
+    openLocalUploadFileNoFollow,
     parseChmodMode,
     readBoundedSftpBytes,
     SftpClientLike,
@@ -12,6 +19,8 @@ import {
     SftpRawEntry,
     SftpTransferAdapter,
     SftpTransferManager,
+    validateLocalSftpPath,
+    validateRemoteSftpPath,
     withSftpAutoRecovery,
     wrapSftpError,
     writeSftpBytes,
@@ -378,4 +387,159 @@ test('SftpTransferManager handles sync upload/download, async cancel, and partia
 
     const invalidErr = new SpaceError('INVALID_PARAMS', 'directory not allowed')
     assert.equal(wrapSftpError('sftp_download', '/dir', invalidErr), invalidErr)
+})
+
+test('SFTP security guards enforce write cap, remote/local path validation, symlink blocking, 0600 downloads, and sensitivity classifiers', async () => {
+    // 1) sftp_write 4 MiB cap (both utf8 and base64)
+    const okUtf8 = decodeSftpWritePayload('hello', 'utf8')
+    assert.equal(okUtf8.toString('utf8'), 'hello')
+    const hugeUtf8 = 'a'.repeat(HARD_SFTP_WRITE_MAX_BYTES + 1)
+    assert.throws(
+        () => decodeSftpWritePayload(hugeUtf8, 'utf8'),
+        (err: unknown) => err instanceof SpaceError && err.code === 'INVALID_PARAMS',
+    )
+    const hugeB64 = Buffer.alloc(HARD_SFTP_WRITE_MAX_BYTES + 1, 0x41).toString('base64')
+    assert.throws(
+        () => decodeSftpWritePayload(hugeB64, 'base64'),
+        (err: unknown) => err instanceof SpaceError && err.code === 'INVALID_PARAMS',
+    )
+
+    // 2) Remote path validation
+    assert.equal(validateRemoteSftpPath('/', { allowRoot: true }), '/')
+    assert.equal(validateRemoteSftpPath('.', { allowCurrentDir: true }), '.')
+    assert.equal(validateRemoteSftpPath('/srv/releases/app.tar.gz'), '/srv/releases/app.tar.gz')
+    for (const bad of ['', '   ', '/srv/a\0b', '/srv/a\nb', '..', '../etc/shadow']) {
+        assert.throws(
+            () => validateRemoteSftpPath(bad),
+            (err: unknown) => err instanceof SpaceError && err.code === 'INVALID_PARAMS',
+            `Expected rejection for remote path: ${JSON.stringify(bad)}`,
+        )
+    }
+    assert.throws(() => validateRemoteSftpPath('/'), (err: unknown) => err instanceof SpaceError && err.code === 'INVALID_PARAMS')
+
+    // 3) Local path validation, UNC block, Tabby self-modification block, and symlink blocking
+    assert.equal(isBlockedTabbyLocalPath('/Users/demo/Library/Application Support/tabby/config.yaml'), true)
+    assert.equal(isBlockedTabbyLocalPath('/Users/demo/Library/Application Support/tabby/plugins/node_modules/evil/index.js'), true)
+    assert.equal(isBlockedTabbyLocalPath('/Users/demo/Library/Application Support/tabby/tabby-space/activity-log.jsonl'), true)
+    assert.equal(isBlockedTabbyLocalPath('/Users/demo/projects/app/index.js'), false)
+
+    await assert.rejects(
+        () => validateLocalSftpPath('relative/file.txt', 'download'),
+        (err: unknown) => err instanceof SpaceError && err.code === 'INVALID_PARAMS',
+    )
+    await assert.rejects(
+        () => validateLocalSftpPath('//evil.example/share/a', 'upload'),
+        (err: unknown) => err instanceof SpaceError && err.code === 'PERMISSION_DENIED',
+    )
+    await assert.rejects(
+        () => validateLocalSftpPath('\\\\evil.example\\share\\a', 'download'),
+        (err: unknown) => err instanceof SpaceError && err.code === 'PERMISSION_DENIED',
+    )
+    await assert.rejects(
+        () => validateLocalSftpPath('/dev/null', 'upload'),
+        (err: unknown) => err instanceof SpaceError && err.code === 'PERMISSION_DENIED',
+    )
+    await assert.rejects(
+        () => validateLocalSftpPath('/Users/demo/Library/Application Support/tabby/config.yaml', 'download'),
+        (err: unknown) => err instanceof SpaceError && err.code === 'PERMISSION_DENIED',
+    )
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-sftp-sec-'))
+    try {
+        const realSecret = path.join(tmpDir, 'target.txt')
+        fs.writeFileSync(realSecret, 'secret-data', 'utf8')
+        const symlinkPath = path.join(tmpDir, 'leak.txt')
+        fs.symlinkSync(realSecret, symlinkPath)
+
+        await assert.rejects(
+            () => validateLocalSftpPath(symlinkPath, 'upload'),
+            (err: unknown) => err instanceof SpaceError && err.code === 'PERMISSION_DENIED',
+        )
+        await assert.rejects(
+            () => validateLocalSftpPath(symlinkPath, 'download'),
+            (err: unknown) => err instanceof SpaceError && err.code === 'PERMISSION_DENIED',
+        )
+
+        const sftp = new FakeSftpClient()
+        sftp.nodes.set('/srv/data.bin', { type: 'file', content: Buffer.from('secure-payload', 'utf8'), mode: 0o644 })
+        const manager = new SftpTransferManager()
+        const dstFile = path.join(tmpDir, 'downloaded.bin')
+        await manager.startDownload({
+            spaceId: 'agent-1',
+            tabId: 'tab-1',
+            label: 't1',
+            remotePath: '/srv/data.bin',
+            localPath: dstFile,
+            sync: true,
+            acquireSftp: async () => sftp,
+        })
+        assert.equal(fs.readFileSync(dstFile, 'utf8'), 'secure-payload')
+        if (process.platform !== 'win32') {
+            assert.equal(fs.statSync(dstFile).mode & 0o777, 0o600)
+        }
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+
+    // 4) Sensitive path & dangerous chmod classifiers
+    const fakeHome = '/Users/demo'
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.ssh/id_ed25519', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.aws/credentials', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/project/.env.production', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/project/.env.example', fakeHome), false)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/project/dist/app.tar.gz', fakeHome), false)
+    assert.equal(isSensitiveLocalSftpPath('/private/var/root/secret.txt', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/System/Volumes/Data/Users/demo/.config/gh/hosts.yml', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/System/Volumes/Data/private/etc/hosts', fakeHome), true)
+
+    assert.equal(isSensitiveRemoteSftpPath('/etc/shadow'), true)
+    assert.equal(isSensitiveRemoteSftpPath('/etc/crontab'), true)
+    assert.equal(isSensitiveRemoteSftpPath('/etc/cron.d/pwn'), true)
+    assert.equal(isSensitiveRemoteSftpPath('/etc/cron.daily/pwn'), true)
+    assert.equal(isSensitiveRemoteSftpPath('C:\\Users\\demo\\.ssh\\authorized_keys'), true)
+    assert.equal(isSensitiveRemoteSftpPath('/root/.ssh/authorized_keys'), true)
+    assert.equal(isSensitiveRemoteSftpPath('/srv/app/.env'), true)
+    assert.equal(isSensitiveRemoteSftpPath('/etc/demo.conf'), false)
+    assert.equal(isSensitiveRemoteSftpPath('/srv/app/build.tar.gz'), false)
+
+    assert.equal(isBlockedTabbyLocalPath('C:\\Users\\demo\\AppData\\Roaming\\tabby\\config.yaml.'), true)
+    assert.equal(isBlockedTabbyLocalPath('C:\\Users\\demo\\AppData\\Roaming\\tabby\\config.yaml::$DATA'), true)
+
+    assert.equal(isDangerousChmodMode('4755'), true)
+    assert.equal(isDangerousChmodMode('2755'), true)
+    assert.equal(isDangerousChmodMode('0666'), true)
+    assert.equal(isDangerousChmodMode('0640'), false)
+    assert.equal(isDangerousChmodMode('0755'), false)
+})
+
+test('openLocalUploadFileNoFollow reads regular files, rejects symlinks on POSIX, and rejects directories', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tabby-sftp-nofollow-'))
+    try {
+        const regularFile = path.join(tmpDir, 'payload.txt')
+        fs.writeFileSync(regularFile, 'safe-content', 'utf8')
+        const fh = await openLocalUploadFileNoFollow(regularFile)
+        try {
+            assert.equal(await fh.readFile('utf8'), 'safe-content')
+        } finally {
+            await fh.close()
+        }
+
+        const subDir = path.join(tmpDir, 'dir')
+        fs.mkdirSync(subDir)
+        await assert.rejects(
+            () => openLocalUploadFileNoFollow(subDir),
+            (err: unknown) => err instanceof SpaceError && err.code === 'INVALID_PARAMS',
+        )
+
+        if (process.platform !== 'win32') {
+            const linkFile = path.join(tmpDir, 'link.txt')
+            fs.symlinkSync(regularFile, linkFile)
+            await assert.rejects(
+                () => openLocalUploadFileNoFollow(linkFile),
+                (err: unknown) => err instanceof SpaceError && err.code === 'PERMISSION_DENIED',
+            )
+        }
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
 })

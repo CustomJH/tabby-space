@@ -681,8 +681,16 @@ test('McpHttpServer supports legacy /sse + /messages transport', async (t) => {
 
 test('McpHttpServer blocks Origin:null, text/plain CSRF, forged Host, terminated sessions, and bad JSON-RPC', async (t) => {
     assert.equal(isAllowedLoopbackOrigin('null'), false)
+    assert.equal(isAllowedLoopbackOrigin(''), false)
+    assert.equal(isAllowedLoopbackOrigin('http://attacker@127.0.0.1:14232'), false)
     assert.equal(isAllowedLoopbackOrigin('http://127.0.0.1:14232'), true)
+    assert.equal(isAllowedLoopbackHost(undefined, 14232), false)
+    assert.equal(isAllowedLoopbackHost('', 14232), false)
     assert.equal(isAllowedLoopbackHost('evil.example:14232', 14232), false)
+    assert.equal(isAllowedLoopbackHost('127.0.0.1:80', 14232), false)
+    assert.equal(isAllowedLoopbackHost('[::1]:80', 14232), false)
+    assert.equal(isAllowedLoopbackHost('attacker.example@127.0.0.1:14232', 14232), false)
+    assert.equal(isAllowedLoopbackHost('127.0.0.1:14232/path', 14232), false)
     assert.equal(isAllowedLoopbackHost('127.0.0.1:14232', 14232), true)
 
     const protocol = new McpProtocolHandler(createMockBackend())
@@ -692,6 +700,27 @@ test('McpHttpServer blocks Origin:null, text/plain CSRF, forged Host, terminated
         await server.stop()
     })
     const baseUrl = `http://127.0.0.1:${status.port}`
+
+    // Security headers on JSON responses
+    const healthRes = await fetch(`${baseUrl}/health`)
+    assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(healthRes.headers.get('cache-control'), 'no-store')
+
+    // Duplicate Host headers must be rejected with 403
+    const dupHostStatus = await new Promise<number>((resolve, reject) => {
+        const net = require('node:net') as typeof import('node:net')
+        const socket = net.connect(status.port, '127.0.0.1', () => {
+            socket.write(`GET /health HTTP/1.1\r\nHost: 127.0.0.1:${status.port}\r\nHost: evil.example:${status.port}\r\nConnection: close\r\n\r\n`)
+        })
+        let buf = ''
+        socket.on('data', chunk => { buf += chunk.toString('utf8') })
+        socket.on('end', () => {
+            const match = /^HTTP\/1\.\d (\d+)/.exec(buf)
+            resolve(match ? Number(match[1]) : 0)
+        })
+        socket.on('error', reject)
+    })
+    assert.equal(dupHostStatus, 403)
 
     // Origin: null (e.g. sandboxed iframe CSRF) must be rejected with 403
     const nullOriginRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 1, method: 'ping' }, { Origin: 'null' })
@@ -897,4 +926,76 @@ test('McpProtocolHandler dispatches all expanded 21 tools with parameter validat
     protocol.setToolMode('adapter')
     const adList = await protocol.handleRequest({ jsonrpc: '2.0', id: seq++, method: 'tools/list' })
     assert.equal(((adList?.result as { tools: unknown[] }).tools).length, 1)
+})
+
+test('McpHttpServer caps GET /space SSE sessions at 256 and preserves recently active POST-only sessions under LRU eviction', async (t) => {
+    const protocol = new McpProtocolHandler(createMockBackend())
+    const server = new McpHttpServer(protocol, { port: 0, enableLegacySse: false })
+    const status = await server.start()
+    t.after(async () => {
+        await server.stop()
+    })
+
+    // 1) Active POST-only session refreshed before 257th initialize survives eviction.
+    const post = (sid?: string) => new Promise<{ status: number, sid?: string }>((resolve, reject) => {
+        const req = http.request({
+            host: '127.0.0.1',
+            port: status.port,
+            path: '/space',
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(sid ? { 'Mcp-Session-Id': sid } : {}),
+            },
+        }, (res) => {
+            res.resume()
+            res.on('end', () => resolve({
+                status: res.statusCode ?? 0,
+                sid: typeof res.headers['mcp-session-id'] === 'string' ? res.headers['mcp-session-id'] : undefined,
+            }))
+        })
+        req.on('error', reject)
+        req.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: sid ? 'tools/list' : 'initialize' }))
+    })
+
+    const first = await post()
+    assert.equal(first.status, 200)
+    assert.ok(first.sid)
+    const second = await post()
+    for (let i = 2; i < 256; i++) {
+        await post()
+    }
+    assert.equal((await post(first.sid)).status, 200)
+    assert.equal((await post()).status, 200)
+    // Recently used first session stays alive while untouched second session is evicted.
+    assert.equal((await post(first.sid)).status, 200)
+    assert.equal((await post(second.sid)).status, 404)
+
+    // 2) GET /space streams never push activeSessions past 256.
+    const streams: http.ClientRequest[] = []
+    t.after(() => {
+        for (const r of streams) {
+            r.destroy()
+        }
+    })
+    for (let i = 0; i < 260; i++) {
+        await new Promise<void>((resolve) => {
+            const req = http.get({
+                host: '127.0.0.1',
+                port: status.port,
+                path: '/space',
+                headers: { Accept: 'text/event-stream' },
+            }, (res) => {
+                if (res.statusCode === 200) {
+                    res.once('data', () => resolve())
+                } else {
+                    res.resume()
+                    res.on('end', () => resolve())
+                }
+            })
+            req.on('error', () => resolve())
+            streams.push(req)
+        })
+    }
+    assert.ok(server.getStatus().activeSessions <= 256, `activeSessions=${server.getStatus().activeSessions}`)
 })

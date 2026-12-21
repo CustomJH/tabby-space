@@ -3,7 +3,7 @@ import { SpaceSnapshot } from '../core/spaceManager'
 import { TranslateFn } from '../i18n'
 import { McpServerStatus } from '../mcp/httpServer'
 import { DEFAULT_USER_SPACE_ID, LanguageSetting, SpacePreviewData, SpaceRecord } from '../types'
-import { createPlusSvg, createSpacesGridSvg, SPACE_TRIGGER_SVG } from './icons'
+import { createHistorySvg, createPlusSvg, createSpacesGridSvg, SPACE_TRIGGER_SVG, wrapSvgIcon } from './icons'
 
 export { SPACE_TRIGGER_SVG }
 
@@ -11,6 +11,7 @@ export interface SpaceOverviewCallbacks {
     onCreateSpace: () => void
     onEditSpace: (space: SpaceRecord) => void
     onCloseOverview: () => void
+    onOpenTimeline: (spaceId?: string) => void
 }
 
 interface TileRefs {
@@ -85,6 +86,8 @@ export class SpaceOverviewController {
     private mcpStatusEl: HTMLSpanElement | null = null
     private registerAiBtnEl: HTMLButtonElement | null = null
     private countEl: HTMLSpanElement | null = null
+    private logBtnEl: HTMLButtonElement | null = null
+    private logBtnLabelEl: HTMLSpanElement | null = null
     private menuBtnEl: HTMLButtonElement | null = null
     private closeBtnEl: HTMLButtonElement | null = null
     private menuPopEl: HTMLDivElement | null = null
@@ -199,6 +202,16 @@ export class SpaceOverviewController {
         const right = document.createElement('div')
         right.className = 'ts-ov-header-right'
 
+        const logBtn = document.createElement('button')
+        logBtn.type = 'button'
+        logBtn.className = 'ts-btn ts-agent-bar-log-btn'
+        logBtn.appendChild(wrapSvgIcon(createHistorySvg()))
+        const logBtnLabel = document.createElement('span')
+        logBtn.appendChild(logBtnLabel)
+        logBtn.addEventListener('click', () => this.latestCallbacks?.onOpenTimeline())
+        this.logBtnEl = logBtn
+        this.logBtnLabelEl = logBtnLabel
+
         const menuWrap = document.createElement('div')
         menuWrap.className = 'ts-menu-wrap'
         const menuBtn = document.createElement('button')
@@ -224,7 +237,7 @@ export class SpaceOverviewController {
         closeBtn.addEventListener('click', () => this.latestCallbacks?.onCloseOverview())
         this.closeBtnEl = closeBtn
 
-        right.append(menuWrap, closeBtn)
+        right.append(logBtn, menuWrap, closeBtn)
         header.append(left, center, right)
         return header
     }
@@ -237,6 +250,13 @@ export class SpaceOverviewController {
         const t = bridge.t.bind(bridge)
         if (this.countEl) {
             this.countEl.textContent = t('home.spacesCount', { count: snapshot.spaces.length })
+        }
+        if (this.logBtnEl && this.logBtnLabelEl) {
+            const totalLogs = bridge.activityLog?.getTotalCount() ?? 0
+            this.logBtnLabelEl.textContent = totalLogs > 0
+                ? t('timeline.btnCount', { count: totalLogs })
+                : t('timeline.btnShort')
+            this.logBtnEl.title = t('timeline.btnTitle')
         }
         if (this.menuBtnEl) {
             this.menuBtnEl.textContent = t('common.manage')
@@ -322,6 +342,9 @@ export class SpaceOverviewController {
                 this.setMenuOpen(false)
             })
         const items: HTMLElement[] = [
+            item(t('timeline.title'), String(bridge.activityLog?.getTotalCount() ?? 0), () => {
+                this.latestCallbacks?.onOpenTimeline()
+            }),
             item(t('overview.menuRegisterAi'), t('common.run'), () => {
                 this.triggerRegisterAi()
             }),
@@ -579,6 +602,12 @@ function buildTileActions (
     if (space.kind === 'user') {
         list.push(createTileActionBtn(t('common.edit'), t('overview.editSpaceTitle'), '', () => callbacks.onEditSpace(space)))
     } else {
+        list.push(createTileActionBtn(
+            t('timeline.btnShort'),
+            t('timeline.openSpaceHistory'),
+            '',
+            () => callbacks.onOpenTimeline(space.id),
+        ))
         const isAgent = space.ownership === 'agent'
         list.push(createTileActionBtn(
             isAgent ? t('overview.takeControlShort') : t('overview.returnAgentShort'),

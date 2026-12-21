@@ -32,6 +32,13 @@ const AUDIT_CASES = [
     { name: 'agent-delegated-980', screen: 'agent-delegated', width: 980, height: 520 },
     { name: 'agent-busy-760', screen: 'agent-busy', width: 760, height: 520 },
     { name: 'agent-standby-760', screen: 'agent-standby', width: 760, height: 520 },
+    { name: 'agent-hud-680', screen: 'agent-hud', width: 680, height: 520 },
+    { name: 'agent-hud-760', screen: 'agent-hud', width: 760, height: 520 },
+    { name: 'agent-timeline-760', screen: 'agent-timeline', width: 760, height: 560 },
+    { name: 'agent-timeline-flat-760', screen: 'agent-timeline-flat', width: 760, height: 560 },
+    { name: 'agent-timeline-1440', screen: 'agent-timeline', width: 1440, height: 760 },
+    { name: 'overview-timeline-760', screen: 'overview-timeline', width: 760, height: 640 },
+    { name: 'overview-1440', screen: 'overview', width: 1440, height: 760, openMenu: true },
     { name: 'agent-dracula-760', screen: 'agent-busy', width: 760, height: 520, theme: 'dracula' },
     { name: 'agent-gruvbox-760', screen: 'agent-busy', width: 760, height: 520, theme: 'gruvbox' },
     { name: 'agent-solarized-light-760', screen: 'agent-busy', width: 760, height: 520, theme: 'solarized-light' },
@@ -248,6 +255,93 @@ function renderSettingsBottomHtml (lang: 'ko' | 'en', t: (k: MessageKey, v?: Rec
                     <label class="ts-seg-opt"><input type="radio" name="tsRailPos" /><span>\${escapeHtml(t('common.right'))}</span></label>
                 </div>
             </div>
+        </section>
+        <section class="ts-section">
+            <div class="ts-section-head">
+                <h5 class="ts-section-title">\${escapeHtml(t('settings.sec5Title'))}</h5>
+                <span class="ts-mono ts-muted">\${escapeHtml(t('settings.activityStatsSummary', { spaces: 2, count: 3, size: '1.2 KB' }))}</span>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.activityEnabled'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.activityEnabledDesc'))}</div></div>
+                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.activityHud'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.activityHudDesc'))}</div></div>
+                <label class="ts-switch"><input type="checkbox" role="switch" class="ts-switch-input" checked /><span class="ts-switch-track"><span class="ts-switch-thumb"></span></span></label>
+            </div>
+            <div class="ts-spec-row">
+                <div class="ts-spec-key"><div class="ts-spec-label">\${escapeHtml(t('settings.activityRetention'))}</div><div class="ts-spec-desc">\${escapeHtml(t('settings.activityRetentionDesc'))}</div></div>
+                <div class="ts-inline-actions">
+                    <div class="ts-seg-group" role="group">
+                        <button type="button" class="ts-seg-btn">\${escapeHtml(t('settings.retentionDaysPreset', { days: 1 }))}</button>
+                        <button type="button" class="ts-seg-btn is-active">\${escapeHtml(t('settings.retentionDaysPreset', { days: 7 }))}</button>
+                        <button type="button" class="ts-seg-btn">\${escapeHtml(t('settings.retentionDaysPreset', { days: 14 }))}</button>
+                        <button type="button" class="ts-seg-btn">\${escapeHtml(t('settings.retentionDaysPreset', { days: 30 }))}</button>
+                    </div>
+                    <input type="text" inputmode="numeric" class="ts-field ts-field-days ts-mono" value="7" />
+                    <button type="button" class="ts-s-btn ts-s-btn-primary">\${escapeHtml(t('common.apply'))}</button>
+                </div>
+            </div>
+            <div class="ts-endpoint-card">
+                <div class="ts-endpoint-main">
+                    <div class="ts-endpoint-primary">
+                        <span class="ts-endpoint-label">\${escapeHtml(t('settings.activityPathLabel'))}</span>
+                        <span class="ts-endpoint-url ts-mono">~/Library/Application Support/tabby/tabby-space/activity-log.jsonl</span>
+                    </div>
+                    <div class="ts-inline-actions">
+                        <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.copyPath'))}</button>
+                        <button type="button" class="ts-s-btn">\${escapeHtml(t('settings.pruneLogs'))}</button>
+                        <button type="button" class="ts-s-btn ts-s-btn-danger">\${escapeHtml(t('settings.clearLogs'))}</button>
+                    </div>
+                </div>
+            </div>
+            <div class="ts-history-box">
+                <div class="ts-history-bar">
+                    <span class="ts-spec-label">\${escapeHtml(t('settings.recentHistoryTitle'))}</span>
+                    <div class="ts-inline-actions">
+                        <select class="ts-field ts-history-select"><option>\${escapeHtml(t('timeline.allSpaces'))}</option></select>
+                        <input type="text" class="ts-field ts-history-search" placeholder="\${escapeHtml(t('timeline.searchPlaceholder'))}" />
+                    </div>
+                </div>
+                <div class="ts-history-list">
+                    <div class="ts-history-item">
+                        <button type="button" class="ts-history-row">
+                            <span class="ts-history-row-top">
+                                <span class="ts-mono ts-history-time">12-19 22:05</span>
+                                <span class="ts-mono ts-history-space">Deploy Watcher</span>
+                                <span class="ts-mono ts-history-tool">exec_command</span>
+                                <span class="ts-mono ts-history-dur">1.4s</span>
+                                <span class="ts-mono ts-history-badge is-ok">EXIT 0</span>
+                            </span>
+                            <span class="ts-mono ts-history-summary">terraform plan -out=tfplan</span>
+                        </button>
+                    </div>
+                    <div class="ts-history-item is-err">
+                        <button type="button" class="ts-history-row">
+                            <span class="ts-history-row-top">
+                                <span class="ts-mono ts-history-time">12-19 21:58</span>
+                                <span class="ts-mono ts-history-space">Deploy Watcher</span>
+                                <span class="ts-mono ts-history-tool">exec_command</span>
+                                <span class="ts-mono ts-history-dur">820ms</span>
+                                <span class="ts-mono ts-history-badge is-err">EXIT 1</span>
+                            </span>
+                            <span class="ts-mono ts-history-summary">systemctl restart nginx</span>
+                        </button>
+                    </div>
+                    <div class="ts-history-item">
+                        <button type="button" class="ts-history-row">
+                            <span class="ts-history-row-top">
+                                <span class="ts-mono ts-history-time">12-19 21:42</span>
+                                <span class="ts-mono ts-history-space">DB Hotfix [\${escapeHtml(t('timeline.spaceClosedTag'))}]</span>
+                                <span class="ts-mono ts-history-tool">sftp_write</span>
+                                <span class="ts-mono ts-history-dur">140ms</span>
+                                <span class="ts-mono ts-history-badge is-ok">OK</span>
+                            </span>
+                            <span class="ts-mono ts-history-summary">/etc/postgresql.conf</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
         </section>\`
 }`
 }
@@ -289,6 +383,8 @@ import { deriveAuroraTokensForScheme, deriveThemePalette, TABBY_SPACE_THEME_STYL
 import { SpaceHomeController } from '${rootPosix}/src/ui/spaceHome'
 import { SpaceOverviewController } from '${rootPosix}/src/ui/spacePopover'
 import { SpaceOverlayService } from '${rootPosix}/src/ui/spaceOverlay.service'
+import { AgentTimelineDrawerController } from '${rootPosix}/src/ui/agentTimeline'
+import { ActivityLogStore } from '${rootPosix}/src/core/activityLog'
 import { ApprovalManager } from '${rootPosix}/src/core/approvalManager'
 import { SpaceManager } from '${rootPosix}/src/core/spaceManager'
 import { DEFAULT_TABBY_SPACE_CONFIG, TabbySpaceConfig } from '${rootPosix}/src/types'
@@ -326,12 +422,66 @@ function createMockBridge (lang: 'ko' | 'en', themeId?: string) {
     spaceManager.handOffToUser(agentDelegated.id, 'Complete YubiKey 2FA prompt and return control')
     const agentUser = spaceManager.createAgentSpace('DB Migration')
     spaceManager.takeControlByUser(agentUser.id)
+    let auditNow = Date.now() - 480_000
+    const activityLog = new ActivityLogStore({ filePath: null, retentionDays: 7, now: () => auditNow })
+    const pushAudit = (rec: Parameters<ActivityLogStore['recordInstant']>[0], stepMs = 1_500) => {
+        auditNow += stepMs
+        activityLog.recordInstant(rec)
+    }
+    const closedBase = { spaceId: 'agent-closed-9', spaceName: 'DB Hotfix', spaceColor: '#FB7185', tabLabel: 't1', target: 'ops@db-01' }
+    pushAudit({ ...closedBase, category: 'sftp', actionKind: 'sftp_file', tool: 'sftp_write', summary: 'Write /etc/postgresql.conf', path: '/etc/postgresql.conf', bytes: 1240, status: 'ok', durationMs: 140 }, 1000)
+    pushAudit({ ...closedBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'pg_ctl reload', command: 'pg_ctl reload', exitCode: 0, outputPreview: 'server signaled', status: 'ok', durationMs: 320 }, 4000)
+
+    const busyBase = { spaceId: agentBusy.id, spaceName: agentBusy.name, spaceColor: agentBusy.color, tabLabel: 'prod-web-01', target: 'ops@prod-cluster' }
+    const uploadBurstA = ['router.py', 'encoder.py', 'adjust.py', 'boundary.py', 'clauses.py', 'common.py']
+    const uploadBurstB = ['styles.ts', 'agentTimeline.ts', 'settingsTab.component.ts', 'en.ts', 'ko.ts', 'icons.ts', 'bridgeHelpers.ts', 'index.ts']
+    // 36 realistic entries on agentBusy producing 15+ top-level items/groups even when bursts collapse.
+    pushAudit({ ...busyBase, category: 'tab', actionKind: 'tab', tool: 'tab_open', summary: 'Opened prod-web-01', status: 'ok', durationMs: 95 }, 2000)
+    pushAudit({ ...busyBase, category: 'sftp', actionKind: 'sftp_file', tool: 'sftp_mkdir', summary: 'mkdir /opt/asgard/v10', path: '/opt/asgard/v10', status: 'ok', durationMs: 62 }, 1500)
+    for (const f of uploadBurstA) {
+        pushAudit({ ...busyBase, category: 'sftp', actionKind: 'sftp_transfer', tool: 'sftp_upload', summary: \`Upload \${f}\`, path: \`/opt/asgard/v10/\${f}\`, bytes: 8420 + f.length * 512, status: 'ok', durationMs: 210 + f.length * 14 }, 1200)
+    }
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'ls -la /opt/asgard/v10', command: 'ls -la /opt/asgard/v10', exitCode: 0, outputPreview: 'total 68\\n-rw-r--r-- 1 ops ops 11492 router.py', status: 'ok', durationMs: 185 }, 6000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'read', tool: 'read_buffer', summary: 'Read buffer 120..200 / 240', lineRange: '120..200 / 240', status: 'ok', durationMs: 32 }, 4000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'pytest -q tests/test_router.py', command: 'pytest -q tests/test_router.py', exitCode: 1, outputPreview: 'FAILED tests/test_router.py::test_timeout - AssertionError: expected 200', status: 'error', errorCode: 'EXIT_1', durationMs: 2430 }, 12000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'input', tool: 'send_input', summary: 'Send Ctrl+C', inputKeycaps: ['Ctrl', 'C'], status: 'ok', durationMs: 18 }, 3000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'systemctl status asgard-api', command: 'systemctl status asgard-api --no-pager', exitCode: 0, outputPreview: 'Active: active (running) since Sun 2026-12-20 15:52:10 KST', status: 'ok', durationMs: 410 }, 9000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'wait', tool: 'wait_for_output', summary: 'Wait READY', pattern: 'READY', matched: true, status: 'ok', durationMs: 1200 }, 5000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'python3 scripts/check_schema.py', command: 'python3 scripts/check_schema.py --strict', exitCode: 0, outputPreview: 'OK: 41 schemas validated', status: 'ok', durationMs: 680 }, 11000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'read', tool: 'read_buffer', summary: 'Read buffer 1..80 / 240', lineRange: '1..80 / 240', status: 'ok', durationMs: 29 }, 2000)
+    pushAudit({ ...busyBase, category: 'sftp', actionKind: 'sftp_file', tool: 'sftp_mkdir', summary: 'mkdir /srv/tabby-space/dist', path: '/srv/tabby-space/dist', status: 'ok', durationMs: 55 }, 1200)
+    for (const f of uploadBurstB) {
+        pushAudit({ ...busyBase, category: 'sftp', actionKind: 'sftp_transfer', tool: 'sftp_upload', summary: \`Upload \${f}\`, path: \`/srv/tabby-space/src/\${f}\`, bytes: 4200 + f.length * 640, status: 'ok', durationMs: 160 + f.length * 22 }, 1100)
+    }
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'npm run build', command: 'npm --prefix /srv/tabby-space run build', exitCode: 0, outputPreview: 'webpack compiled successfully in 1842 ms', status: 'ok', durationMs: 1920 }, 14000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'curl healthz', command: 'curl -fsS http://127.0.0.1:8080/healthz', exitCode: 0, outputPreview: '{"status":"ok","version":"1.4.2"}', status: 'ok', durationMs: 145 }, 8000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'docker ps', command: 'docker ps --format "table {{.Names}}\\t{{.Status}}"', exitCode: 0, outputPreview: 'asgard-api   Up 4 minutes (healthy)', status: 'ok', durationMs: 390 }, 9000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'input', tool: 'send_input', summary: 'Send "yes" + Enter', inputKeycaps: ['"yes"', '↵ Enter'], status: 'ok', durationMs: 24 }, 5000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'kubectl rollout status', command: 'kubectl rollout status deploy/api-gateway -n prod', exitCode: 0, outputPreview: 'deployment "api-gateway" successfully rolled out', status: 'ok', durationMs: 4210 }, 12000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'tail logs', command: 'tail -n 20 /var/log/asgard/api.log', exitCode: 0, outputPreview: '[INFO] ready to accept connections', status: 'ok', durationMs: 230 }, 7000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'df -h /srv', command: 'df -h /srv', exitCode: 0, outputPreview: '/dev/nvme0n1p1  120G   42G   78G  35% /srv', status: 'ok', durationMs: 120 }, 6000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'git status -sb', command: 'git status -sb', exitCode: 0, outputPreview: '## main...origin/main', status: 'ok', durationMs: 88 }, 6000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'read', tool: 'read_buffer', summary: 'Read buffer 200..260 / 260', lineRange: '200..260 / 260', status: 'ok', durationMs: 28 }, 4000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'free -m', command: 'free -m', exitCode: 0, outputPreview: 'Mem: 15842 6210 4120 312 5512 9104', status: 'ok', durationMs: 74 }, 5000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'uptime', command: 'uptime', exitCode: 0, outputPreview: '16:01:08 up 14 days, 3:21, load average: 0.42', status: 'ok', durationMs: 65 }, 5000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'exec', tool: 'exec_command', summary: 'journalctl errors', command: 'journalctl -u asgard-api --since "5 min ago" -p err', exitCode: 0, outputPreview: '-- No entries --', status: 'ok', durationMs: 290 }, 5000)
+    pushAudit({ ...busyBase, category: 'terminal', actionKind: 'wait', tool: 'wait_for_output', summary: 'Wait prompt', pattern: 'ops@prod', matched: true, status: 'ok', durationMs: 410 }, 4000)
+    pushAudit({ ...busyBase, category: 'sftp', actionKind: 'sftp_transfer', tool: 'sftp_download', summary: 'Download report.json', path: '/srv/tabby-space/report.json', bytes: 19420, status: 'ok', durationMs: 310 }, 3000)
+    auditNow = Date.now()
+    activityLog.begin({
+        ...busyBase,
+        category: 'terminal',
+        actionKind: 'exec',
+        tool: 'exec_command',
+        summary: 'terraform plan -out=tfplan',
+        command: 'terraform plan -out=tfplan',
+    })
     const approvalManager = new ApprovalManager()
     const configChanged$ = new Subject<void>()
     let translator = createTranslator(lang, '')
     const mcpStatus = { state: 'running' as const, port: 14232, mcpUrl: 'http://127.0.0.1:14232/space', sseUrl: 'http://127.0.0.1:14232/sse', error: null }
     return {
-        spaceManager, approvalManager,
+        spaceManager, activityLog, approvalManager,
         mcpServer: { getStatus: () => mcpStatus, subscribeStatus: () => () => {} },
         app: { ready$: new Subject(), tabsChanged$: new Subject(), tabOpened$: new Subject(), tabClosed$: new Subject(), activeTabChange$: new Subject(), tabs: [], activeTab: null },
         config: { ready$: new Subject(), changed$: configChanged$, store: {} },
@@ -420,14 +570,36 @@ function buildRenderScreenTopSnippet () {
         if (opts.openMenu) (container.querySelector('.ts-menu-wrap button') as HTMLButtonElement | null)?.click()
         return
     }
-    if (opts.screen === 'overview') {
+    if (opts.screen === 'overview' || opts.screen === 'overview-timeline') {
         const ov = document.createElement('div')
         ov.className = 'ts-overview ts-platform-macos'
         ov.style.position = 'absolute'
         stage.appendChild(ov)
         const ctrl = new SpaceOverviewController()
-        ctrl.sync(ov, bridge, bridge.spaceManager.getSnapshot(), bridge.mcpServer.getStatus(), { onCreateSpace: () => {}, onEditSpace: () => {}, onCloseOverview: () => {} })
+        ctrl.sync(ov, bridge, bridge.spaceManager.getSnapshot(), bridge.mcpServer.getStatus(), {
+            onCreateSpace: () => {},
+            onEditSpace: () => {},
+            onCloseOverview: () => {},
+            onOpenTimeline: () => {},
+        })
         if (opts.openMenu) (ov.querySelector('.ts-menu-wrap button') as HTMLButtonElement | null)?.click()
+        if (opts.screen === 'overview-timeline') {
+            const svc = new SpaceOverlayService(bridge)
+            ;(window as any).__activeAuditOverlay = svc
+            const drawer = document.createElement('aside')
+            drawer.className = 'ts-timeline-drawer is-open'
+            ov.appendChild(drawer)
+            const tl = new AgentTimelineDrawerController({ onClose: () => {}, onScopeChange: () => {}, onSpaceFilterChange: () => {}, onCopyText: () => {} })
+            tl.open({ scope: 'all', spaceId: null })
+            tl.sync(drawer, {
+                open: true,
+                activeSpaceId: null,
+                liveSpaceIds: new Set(bridge.spaceManager.listSpaces().map((s: any) => s.id)),
+                activityLog: bridge.activityLog,
+                t: bridge.t.bind(bridge),
+                onRerender: () => {},
+            })
+        }
         return
     }
     renderAuditAgentScreen(stage, bridge, opts)
@@ -465,7 +637,7 @@ function renderAuditAgentScreen (stage: HTMLElement, bridge: any, opts: { screen
     content.appendChild(tabBody)
     appRoot.appendChild(content)
     stage.appendChild(appRoot)
-    const targetSpace = opts.screen === 'agent-busy'
+    const targetSpace = opts.screen === 'agent-busy' || opts.screen === 'agent-hud' || opts.screen === 'agent-timeline' || opts.screen === 'agent-timeline-flat'
         ? bridge.agentBusy
         : opts.screen === 'agent-standby'
             ? bridge.agentStandby
@@ -475,6 +647,13 @@ function renderAuditAgentScreen (stage: HTMLElement, bridge: any, opts: { screen
     const svc = new SpaceOverlayService(bridge)
     ;(window as any).__activeAuditOverlay = svc
     svc.init()
+    if (opts.screen === 'agent-timeline' || opts.screen === 'agent-timeline-flat') {
+        svc.openTimeline('space', targetSpace.id)
+        if (opts.screen === 'agent-timeline-flat') {
+            const toggle = document.querySelector('.ts-tl-group-toggle') as HTMLButtonElement | null
+            toggle?.click()
+        }
+    }
     if (opts.screen === 'agent-delegated') {
         void bridge.approvalManager.requestApproval({ effectiveMode: 'approve', timeoutSec: 60, spaceId: targetSpace.id, spaceName: targetSpace.name, tabLabel: 'prod-web-01', tool: 'exec_command', summary: 'Restart nginx', detail: 'systemctl restart nginx && curl -fsS http://127.0.0.1:8080/health' }).catch(() => {})
         void bridge.approvalManager.requestApproval({ effectiveMode: 'approve', timeoutSec: 60, spaceId: bridge.agentBusy.id, spaceName: bridge.agentBusy.name, tabLabel: 'tf-runner', tool: 'sftp_write', summary: 'Write nginx config', detail: '/etc/nginx/conf.d/app.conf' }).catch(() => {})
@@ -518,6 +697,7 @@ function buildAuditHtml () {
             resolve: {
                 extensions: ['.ts', '.js'],
                 modules: [path.join(projectRoot, 'node_modules'), 'node_modules'],
+                fallback: { fs: false, os: false, path: false, crypto: false },
                 alias: {
                     [path.join(projectRoot, 'src/adapters/tabbyBridge')]: stubBridgePath,
                     '@angular/core': stubAngularPath,
@@ -571,10 +751,12 @@ function buildDomCheckScript () {
             return el.tagName.toLowerCase() + cls + (txt ? ' "' + txt + '"' : "");
         };
         const singleLineSelectors = [
-            ".ts-btn", ".ts-s-btn", ".ts-seg-opt", ".ts-switch",
+            ".ts-btn", ".ts-s-btn", ".ts-seg-opt", ".ts-seg-btn", ".ts-switch",
             ".ts-ov-act-btn", ".ts-tab-btn", ".ts-home-filter", ".ts-home-group-chip", ".ts-home-group-head",
             ".ts-client-tag", ".ts-client-state", ".ts-server-badge",
-            ".ts-agent-bar-state", ".ts-agent-bar-name",
+            ".ts-agent-bar-state", ".ts-agent-bar-name", ".ts-agent-bar-center-btn",
+            ".ts-hud-pill", ".ts-hud-icon-btn", ".ts-hud-mode", ".ts-hud-status",
+            ".ts-tl-badge", ".ts-tl-kind", ".ts-tl-copy-btn", ".ts-tl-group-toggle", ".ts-tl-jump-top", ".ts-history-badge", ".ts-history-copy-btn",
             ".ts-ov-menu-item", ".ts-home-menu-item",
             ".ts-ov-current-tag", ".ts-ov-foot-meta", ".ts-mcp-status", ".ts-ov-count", ".ts-menu-val"
         ];
@@ -604,7 +786,7 @@ function buildDomCheckScript () {
                 }
             }
         }
-        const containers = stage.querySelectorAll(".ts-settings, .ts-home-toolbar, .ts-home-group-bar, .ts-home-header, .ts-ov-header, .ts-ov-tile, .ts-agent-bar, .ts-approval-card, .ts-modal, .ts-menu-pop");
+        const containers = stage.querySelectorAll(".ts-settings, .ts-home-toolbar, .ts-home-group-bar, .ts-home-header, .ts-ov-header, .ts-ov-tile, .ts-agent-bar, .ts-agent-hud, .ts-timeline-drawer, .ts-approval-card, .ts-modal, .ts-menu-pop");
         for (const box of containers) {
             if (!isVisible(box)) continue;
             const br = box.getBoundingClientRect();
@@ -702,8 +884,52 @@ function buildDomCheckScript () {
                 }
             }
         }
+        const tlList = stage.querySelector(".ts-tl-list");
+        if (tlList && isVisible(tlList)) {
+            const tlCards = Array.from(tlList.querySelectorAll(".ts-tl-item, .ts-tl-burst")).filter(isVisible);
+            for (const card of tlCards) {
+                const cr = card.getBoundingClientRect();
+                if (card.scrollHeight > card.clientHeight + 2) {
+                    findings.push({ kind: "tl-card-vertical-clip", el: describe(card), detail: "scrollH=" + Math.round(card.scrollHeight) + " > clientH=" + Math.round(card.clientHeight) });
+                }
+                if (cr.height < 42) {
+                    findings.push({ kind: "tl-card-squashed", el: describe(card), detail: "height=" + Math.round(cr.height) + "px (<42px)" });
+                }
+            }
+            if (tlCards.length >= 10) {
+                if (tlList.scrollHeight <= tlList.clientHeight + 20) {
+                    findings.push({ kind: "tl-list-not-overflowing", el: ".ts-tl-list", detail: "scrollH=" + Math.round(tlList.scrollHeight) + " <= clientH=" + Math.round(tlList.clientHeight) });
+                } else {
+                    const prevScroll = tlList.scrollTop;
+                    tlList.scrollTop = 80;
+                    if (tlList.scrollTop <= 0) {
+                        findings.push({ kind: "tl-list-not-scrollable", el: ".ts-tl-list", detail: "scrollTop remained 0 after assigning 80" });
+                    }
+                    tlList.scrollTop = prevScroll;
+                }
+            }
+        }
         const settingsHead = stage.querySelector(".ts-settings-head");
         const serverBadge = stage.querySelector(".ts-server-badge");
+        const hud = stage.querySelector(".ts-agent-hud");
+        const drawer = stage.querySelector(".ts-timeline-drawer");
+        for (const panel of [hud, drawer]) {
+            if (panel && isVisible(panel)) {
+                const pr = panel.getBoundingClientRect();
+                if (rail && isVisible(rail)) {
+                    const rr = rail.getBoundingClientRect();
+                    if (Math.min(rr.right, pr.right) - Math.max(rr.left, pr.left) > 1 && Math.min(rr.bottom, pr.bottom) - Math.max(rr.top, pr.top) > 1) {
+                        findings.push({ kind: "panel-rail-overlap", el: describe(panel), detail: "panel overlaps rail" });
+                    }
+                }
+                if (agentBar && isVisible(agentBar)) {
+                    const ar = agentBar.getBoundingClientRect();
+                    if (pr.top < ar.bottom - 1) {
+                        findings.push({ kind: "panel-bar-overlap", el: describe(panel), detail: "panelTop=" + Math.round(pr.top) + " < barBottom=" + Math.round(ar.bottom) });
+                    }
+                }
+            }
+        }
         if (settingsHead && serverBadge && stageRect.width >= 580 && isVisible(serverBadge)) {
             const hr = settingsHead.getBoundingClientRect();
             const br = serverBadge.getBoundingClientRect();
@@ -726,7 +952,7 @@ const allFindings = [];
 for (const lang of ["ko", "en"]) {
     for (const c of CASES) {
         await page.evaluate(async (opts) => { await window.__renderAuditScreen(opts); }, { ...c, lang });
-        await page.waitForTimeout(30);
+        await page.waitForTimeout(420);
         const issues = await page.evaluate(${buildDomCheckScript()});
         if (issues.length > 0) allFindings.push({ lang, case: c.name, width: c.width, issues });
         if (${JSON.stringify(saveShots)}) {

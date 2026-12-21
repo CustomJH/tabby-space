@@ -2,7 +2,7 @@ import { Injectable, OnDestroy } from '@angular/core'
 import { Subscription } from 'rxjs'
 import { TabbySpaceBridge } from '../adapters/tabbyBridge'
 import { McpServerStatus } from '../mcp/httpServer'
-import { isSpaceAiControlled, shouldAllowKeyInAiLockedView } from '../core/bridgeHelpers'
+import { isInsideInteractiveOverlayInput, isSpaceAiControlled, shouldAllowKeyInAiLockedView } from '../core/bridgeHelpers'
 import { SpaceSnapshot } from '../core/spaceManager'
 import {
     ApprovalRequestInfo,
@@ -10,10 +10,16 @@ import {
     SPACE_COLOR_PALETTE,
     SpaceRecord,
 } from '../types'
+import {
+    AgentManipulationHudController,
+    AgentTimelineDrawerController,
+    formatClockTime,
+    TimelineScope,
+} from './agentTimeline'
 import { TABBY_SPACE_CSS, TABBY_SPACE_STYLE_ID } from './styles'
 import { SpaceHomeController } from './spaceHome'
 import { renderTopTriggerButton, SpaceOverviewController } from './spacePopover'
-import { createCheckSvg } from './icons'
+import { createCheckSvg, createHistorySvg, wrapSvgIcon } from './icons'
 import { TranslateFn } from '../i18n'
 import {
     buildThemeOverrideCss,
@@ -57,6 +63,7 @@ interface RailDomRefs {
 export class SpaceOverlayService implements OnDestroy {
     private subs = new Subscription()
     private unsubSpace: (() => void) | null = null
+    private unsubActivityLog: (() => void) | null = null
     private unsubApproval: (() => void) | null = null
     private unsubMcp: (() => void) | null = null
     private tabBarObserver: MutationObserver | null = null
@@ -78,6 +85,12 @@ export class SpaceOverlayService implements OnDestroy {
     private shieldEl: HTMLDivElement | null = null
     private auroraEl: HTMLDivElement | null = null
     private auroraController: AuroraWebglController | null = null
+    private manipCueEl: HTMLDivElement | null = null
+    private agentHudEl: HTMLDivElement | null = null
+    private timelineDrawerEl: HTMLElement | null = null
+    private hudController: AgentManipulationHudController | null = null
+    private timelineController: AgentTimelineDrawerController | null = null
+    private timelineOpen = false
     private takeoverNudgeTimer: ReturnType<typeof setTimeout> | null = null
     private emptyEl: HTMLElement | null = null
     private homeController: SpaceHomeController | null = null
@@ -101,6 +114,11 @@ export class SpaceOverlayService implements OnDestroy {
             this.closeModal(true)
             return
         }
+        if (this.timelineOpen) {
+            ev.preventDefault()
+            this.setTimelineOpen(false)
+            return
+        }
         if (this.overviewOpen) {
             ev.preventDefault()
             this.setOverviewOpen(false, true)
@@ -112,7 +130,7 @@ export class SpaceOverlayService implements OnDestroy {
             return
         }
         const target = ev.target as { closest?: (selector: string) => unknown } | null
-        if (shouldAllowKeyInAiLockedView(target, ev.key, ev)) {
+        if (shouldAllowKeyInAiLockedView(target, ev.key, ev, { timelineOpen: this.timelineOpen })) {
             return
         }
         ev.preventDefault()
@@ -125,6 +143,10 @@ export class SpaceOverlayService implements OnDestroy {
 
     private readonly handleWindowBlockingCapture = (ev: Event): void => {
         if (!this.shouldInterceptAiLockedInput()) {
+            return
+        }
+        const target = ev.target as { closest?: (selector: string) => unknown } | null
+        if (isInsideInteractiveOverlayInput(target)) {
             return
         }
         ev.preventDefault()
@@ -159,6 +181,22 @@ export class SpaceOverlayService implements OnDestroy {
             this.latestSnapshot = snapshot
             this.renderAll()
         })
+        this.unsubActivityLog = this.bridge.activityLog?.subscribe(() => {
+            if (!this.mounted) {
+                return
+            }
+            this.renderTimelineAndHud()
+            this.renderOverview()
+            const active = this.latestSnapshot.spaces.find(s => s.id === this.latestSnapshot.activeSpaceId)
+            if (active?.kind === 'agent' && this.agentBarEl) {
+                const count = this.bridge.activityLog?.countForSpace(active.id) ?? 0
+                const label = this.agentBarEl.querySelector('.ts-agent-bar-log-btn span:last-child')
+                if (label) {
+                    const t = this.bridge.t.bind(this.bridge)
+                    label.textContent = count > 0 ? t('timeline.btnCount', { count }) : t('timeline.btnShort')
+                }
+            }
+        }) ?? null
         this.unsubApproval = this.bridge.approvalManager.subscribe(pending => {
             this.latestApprovals = pending
             this.syncApprovalTicker()
@@ -200,7 +238,9 @@ export class SpaceOverlayService implements OnDestroy {
         this.subs.unsubscribe()
         this.subs = new Subscription()
         this.overviewOpen = false
+        this.timelineOpen = false
         this.unsubSpace?.()
+        this.unsubActivityLog?.()
         this.unsubApproval?.()
         this.unsubMcp?.()
         this.tabBarObserver?.disconnect()
@@ -229,6 +269,15 @@ export class SpaceOverlayService implements OnDestroy {
         this.auroraController = null
         this.auroraEl?.remove()
         this.auroraEl = null
+        this.hudController?.dispose()
+        this.hudController = null
+        this.timelineController = null
+        this.manipCueEl?.remove()
+        this.manipCueEl = null
+        this.agentHudEl?.remove()
+        this.agentHudEl = null
+        this.timelineDrawerEl?.remove()
+        this.timelineDrawerEl = null
         this.emptyEl?.remove()
         this.approvalStackEl?.remove()
         this.viewportEl?.classList.remove(
@@ -387,6 +436,37 @@ export class SpaceOverlayService implements OnDestroy {
         this.shieldEl = this.createAgentShieldLayer()
         viewport.appendChild(this.shieldEl)
 
+        this.manipCueEl = document.createElement('div')
+        this.manipCueEl.className = 'ts-agent-manip-cue'
+        this.manipCueEl.setAttribute('aria-hidden', 'true')
+        viewport.appendChild(this.manipCueEl)
+
+        this.agentHudEl = document.createElement('div')
+        this.agentHudEl.className = 'ts-agent-hud'
+        this.agentHudEl.style.display = 'none'
+        viewport.appendChild(this.agentHudEl)
+
+        this.timelineDrawerEl = document.createElement('aside')
+        this.timelineDrawerEl.className = 'ts-timeline-drawer'
+        this.timelineDrawerEl.setAttribute('aria-label', this.bridge.t('timeline.title'))
+        this.timelineDrawerEl.style.display = 'none'
+        this.timelineDrawerEl.addEventListener('wheel', ev => ev.stopPropagation(), { passive: true })
+        viewport.appendChild(this.timelineDrawerEl)
+
+        this.hudController = new AgentManipulationHudController({
+            onOpenTimeline: (spaceId, entryId) => this.openTimeline('space', spaceId, entryId),
+        })
+        this.timelineController = new AgentTimelineDrawerController({
+            onClose: () => this.setTimelineOpen(false),
+            onScopeChange: () => this.renderTimelineAndHud(),
+            onSpaceFilterChange: () => this.renderTimelineAndHud(),
+            onCopyText: text => {
+                if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(text)
+                }
+            },
+        })
+
         const auroraLayer = createAgentAuroraLayer()
         this.auroraEl = auroraLayer.root
         this.auroraController = new AuroraWebglController(auroraLayer.canvas, {
@@ -497,14 +577,76 @@ export class SpaceOverlayService implements OnDestroy {
         this.overviewOpen = open
         if (!open) {
             this.overviewController?.closeMenus()
+            if (this.timelineOpen && this.timelineDrawerEl && this.viewportEl && this.timelineDrawerEl.parentElement !== this.viewportEl) {
+                this.viewportEl.appendChild(this.timelineDrawerEl)
+            }
         }
         this.syncOverviewTicker()
         this.renderTopTrigger()
         this.renderOverview()
+        this.renderTimelineAndHud()
         if (changed && open) {
             this.overviewController?.focusActiveTile(this.latestSnapshot.activeSpaceId)
         } else if (changed && !open && restoreFocus) {
             this.topTriggerBtn?.focus()
+        }
+    }
+
+    openTimeline (scope: TimelineScope, spaceId: string | null = null, focusEntryId?: string | null): void {
+        if (!this.mounted) {
+            this.tryMount()
+        }
+        this.timelineController?.open({ scope, spaceId, focusEntryId })
+        this.setTimelineOpen(true)
+    }
+
+    private setTimelineOpen (open: boolean): void {
+        this.timelineOpen = open
+        this.mountTimelineDrawerTarget()
+        this.renderTimelineAndHud()
+    }
+
+    private mountTimelineDrawerTarget (): void {
+        if (!this.timelineDrawerEl) {
+            return
+        }
+        const host = this.overviewOpen && this.overviewEl ? this.overviewEl : this.viewportEl
+        if (host && this.timelineDrawerEl.parentElement !== host) {
+            host.appendChild(this.timelineDrawerEl)
+        }
+    }
+
+    private renderTimelineAndHud (): void {
+        if (!this.mounted) {
+            return
+        }
+        const activityLog = this.bridge.activityLog
+        if (!activityLog) {
+            return
+        }
+        this.mountTimelineDrawerTarget()
+        const active = this.latestSnapshot.spaces.find(s => s.id === this.latestSnapshot.activeSpaceId) ?? null
+        const liveSpaceIds = new Set(this.latestSnapshot.spaces.map(s => s.id))
+        const t = this.bridge.t.bind(this.bridge)
+        if (this.agentHudEl && this.manipCueEl && this.hudController) {
+            this.hudController.sync(this.agentHudEl, this.manipCueEl, {
+                activeSpace: active,
+                enabled: this.bridge.getConfig().activityHudVisible,
+                drawerOpen: this.timelineOpen || this.overviewOpen,
+                activityLog,
+                t,
+            })
+        }
+        if (this.timelineDrawerEl && this.timelineController) {
+            this.timelineDrawerEl.setAttribute('aria-label', t('timeline.title'))
+            this.timelineController.sync(this.timelineDrawerEl, {
+                open: this.timelineOpen,
+                activeSpaceId: active?.id ?? null,
+                liveSpaceIds,
+                activityLog,
+                t,
+                onRerender: () => this.renderTimelineAndHud(),
+            })
         }
     }
 
@@ -535,6 +677,7 @@ export class SpaceOverlayService implements OnDestroy {
             onCreateSpace: () => this.handleCreateSpaceRequest(),
             onEditSpace: space => this.openSpaceModal(space),
             onCloseOverview: () => this.setOverviewOpen(false, true),
+            onOpenTimeline: spaceId => this.openTimeline(spaceId ? 'space' : 'all', spaceId ?? null),
         })
     }
 
@@ -802,6 +945,7 @@ export class SpaceOverlayService implements OnDestroy {
             this.agentBarEl.style.display = 'none'
             this.syncAgentShield(null)
             this.syncAgentAurora(null)
+            this.renderTimelineAndHud()
             return
         }
 
@@ -817,6 +961,7 @@ export class SpaceOverlayService implements OnDestroy {
         )
         this.syncAgentShield(active)
         this.syncAgentAurora(active)
+        this.renderTimelineAndHud()
     }
 
     private syncAgentShield (active: SpaceRecord | null): void {
@@ -956,7 +1101,18 @@ export class SpaceOverlayService implements OnDestroy {
         } else if (active.activity.busy) {
             center.textContent = active.activity.summary ?? active.activity.tool ?? t('agent.runningHint')
         } else {
-            center.textContent = t('agent.takeoverHint')
+            const latest = this.bridge.activityLog?.getLatestForSpace(active.id)
+            if (latest) {
+                const btn = document.createElement('button')
+                btn.type = 'button'
+                btn.className = 'ts-agent-bar-center-btn'
+                btn.title = t('timeline.btnTitle')
+                btn.textContent = `${formatClockTime(latest.startedAt)} · ${latest.command || latest.path || latest.summary}`
+                btn.addEventListener('click', () => this.openTimeline('space', active.id, latest.id))
+                center.appendChild(btn)
+            } else {
+                center.textContent = t('agent.takeoverHint')
+            }
         }
         return center
     }
@@ -965,6 +1121,24 @@ export class SpaceOverlayService implements OnDestroy {
         const t = this.bridge.t.bind(this.bridge)
         const actions = document.createElement('div')
         actions.className = 'ts-agent-bar-actions'
+
+        const count = this.bridge.activityLog?.countForSpace(active.id) ?? 0
+        const logBtn = document.createElement('button')
+        logBtn.type = 'button'
+        logBtn.className = this.timelineOpen ? 'ts-btn ts-btn-primary ts-agent-bar-log-btn' : 'ts-btn ts-agent-bar-log-btn'
+        logBtn.title = t('timeline.btnTitle')
+        logBtn.appendChild(wrapSvgIcon(createHistorySvg()))
+        const logLabel = document.createElement('span')
+        logLabel.textContent = count > 0 ? t('timeline.btnCount', { count }) : t('timeline.btnShort')
+        logBtn.appendChild(logLabel)
+        logBtn.addEventListener('click', () => {
+            if (this.timelineOpen) {
+                this.setTimelineOpen(false)
+            } else {
+                this.openTimeline('space', active.id)
+            }
+        })
+        actions.appendChild(logBtn)
 
         const effectiveApproval = this.bridge.getEffectiveApprovalMode(active)
         const modeBtn = document.createElement('button')

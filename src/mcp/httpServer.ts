@@ -29,6 +29,8 @@ interface SseClient {
 
 const LOOPBACK_HOST = '127.0.0.1'
 const MAX_BODY_BYTES = 4 * 1024 * 1024
+const MAX_STREAMABLE_SESSIONS = 256
+const HEADERS_TIMEOUT_MS = 15_000
 const SSE_KEEPALIVE_MS = 25_000
 
 export class McpHttpServer {
@@ -84,6 +86,9 @@ export class McpHttpServer {
                 }
             })
         })
+        server.headersTimeout = HEADERS_TIMEOUT_MS
+        // Disable overall requestTimeout so long-lived SSE streams stay open.
+        server.requestTimeout = 0
         this.server = server
 
         return new Promise<McpServerStatus>((resolve) => {
@@ -178,6 +183,10 @@ export class McpHttpServer {
     }
 
     private async handleHttpRequest (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+        if (countRawHeader(req, 'host') !== 1) {
+            this.writeJson(res, 403, { error: 'Forbidden Host: missing or duplicate Host header' })
+            return
+        }
         const hostHeader = readHeader(req, 'host')
         if (!isAllowedLoopbackHost(hostHeader, this.options.port)) {
             this.writeJson(res, 403, { error: 'Forbidden Host: loopback access only' })
@@ -337,6 +346,14 @@ export class McpHttpServer {
         let sessionId = headerSessionId
         if (isInitialize) {
             if (!sessionId || !this.sessions.has(sessionId)) {
+                if (this.sessions.size >= MAX_STREAMABLE_SESSIONS && !this.evictOldestIdleSession()) {
+                    this.writeJson(res, 503, {
+                        jsonrpc: '2.0',
+                        id: null,
+                        error: { code: -32000, message: 'Too many active MCP sessions' },
+                    })
+                    return false
+                }
                 sessionId = randomUUID()
                 this.sessions.add(sessionId)
             }
@@ -348,6 +365,11 @@ export class McpHttpServer {
         if (sessionId && !this.sessions.has(sessionId)) {
             this.writeJson(res, 404, { error: 'Unknown or terminated MCP session' })
             return false
+        }
+        if (sessionId) {
+            // Refresh LRU order on active POST calls so busy POST-only sessions are not evicted first.
+            this.sessions.delete(sessionId)
+            this.sessions.add(sessionId)
         }
         return sessionId
     }
@@ -404,7 +426,16 @@ export class McpHttpServer {
             this.writeJson(res, 404, { error: 'Unknown or terminated MCP session' })
             return
         }
+        if (!headerSessionId && this.sessions.size >= MAX_STREAMABLE_SESSIONS && !this.evictOldestIdleSession()) {
+            this.writeJson(res, 503, {
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32000, message: 'Too many active MCP sessions' },
+            })
+            return
+        }
         const sid = headerSessionId || randomUUID()
+        this.sessions.delete(sid)
         this.sessions.add(sid)
         res.writeHead(200, {
             'Content-Type': 'text/event-stream; charset=utf-8',
@@ -562,6 +593,19 @@ export class McpHttpServer {
         return timingSafeEqual(provided, expected)
     }
 
+    private evictOldestIdleSession (): boolean {
+        for (const candidate of this.sessions) {
+            const streams = this.streamableStreams.get(candidate)
+            if (!streams || streams.size === 0) {
+                this.sessions.delete(candidate)
+                this.streamableStreams.delete(candidate)
+                this.streamableSessionToolModes.delete(candidate)
+                return true
+            }
+        }
+        return false
+    }
+
     private writeJson (
         res: http.ServerResponse,
         statusCode: number,
@@ -572,6 +616,8 @@ export class McpHttpServer {
         res.writeHead(statusCode, {
             'Content-Type': 'application/json; charset=utf-8',
             'Content-Length': Buffer.byteLength(text),
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'no-store',
         })
         res.end(text, onFinish)
     }
@@ -599,14 +645,17 @@ export class McpHttpServer {
 }
 
 export function isAllowedLoopbackOrigin (origin: string | undefined): boolean {
-    if (!origin) {
+    if (origin === undefined) {
         return true
     }
-    if (origin === 'null') {
+    if (!origin || origin === 'null') {
         return false
     }
     try {
         const parsed = new URL(origin)
+        if (parsed.username || parsed.password) {
+            return false
+        }
         const host = parsed.hostname.toLowerCase()
         return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
             && (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1')
@@ -617,20 +666,30 @@ export function isAllowedLoopbackOrigin (origin: string | undefined): boolean {
 
 export function isAllowedLoopbackHost (hostHeader: string | undefined, expectedPort: number): boolean {
     if (!hostHeader) {
-        return true
+        return false
     }
     const raw = hostHeader.trim().toLowerCase()
-    if (!raw) {
+    if (!raw || /[/?#@\\\s]/.test(raw)) {
         return false
     }
     try {
         const parsed = new URL(`http://${raw}`)
+        if (parsed.username || parsed.password || parsed.pathname !== '/') {
+            return false
+        }
         const hostname = parsed.hostname
         const allowedHost = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]' || hostname === '::1'
         if (!allowedHost) {
             return false
         }
-        if (parsed.port && expectedPort > 0 && Number.parseInt(parsed.port, 10) !== expectedPort) {
+        // Extract explicit port from raw header because URL normalizes :80 to "".
+        const explicitPortMatch = /^(?:\[[0-9a-f:.]+\]|[^:]+):(\d+)$/i.exec(raw)
+        if (explicitPortMatch && expectedPort > 0) {
+            const portNum = Number.parseInt(explicitPortMatch[1], 10)
+            if (portNum !== expectedPort) {
+                return false
+            }
+        } else if (parsed.port && expectedPort > 0 && Number.parseInt(parsed.port, 10) !== expectedPort) {
             return false
         }
         return true
@@ -660,6 +719,25 @@ function validatePort (port: number): number {
         return 14232
     }
     return port
+}
+
+function countRawHeader (req: http.IncomingMessage, name: string): number {
+    const target = name.toLowerCase()
+    const raw = req.rawHeaders
+    if (!Array.isArray(raw) || raw.length === 0) {
+        const val = req.headers[target]
+        if (val === undefined) {
+            return 0
+        }
+        return Array.isArray(val) ? val.length : 1
+    }
+    let count = 0
+    for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]?.toLowerCase() === target) {
+            count++
+        }
+    }
+    return count
 }
 
 function readHeader (req: http.IncomingMessage, name: string): string | undefined {

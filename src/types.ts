@@ -27,6 +27,7 @@ export type SpaceErrorCode =
     | 'QUICK_CONNECT_FAILED'
     | 'APPROVAL_DENIED'
     | 'APPROVAL_TIMEOUT'
+    | 'PERMISSION_DENIED'
     | 'EXEC_BUSY'
     | 'EXEC_TIMEOUT'
     | 'SFTP_UNAVAILABLE'
@@ -113,6 +114,9 @@ export interface TabbySpaceConfig {
     language: LanguageSetting
     customLocaleJson: string
     autoTakeoverOnUserInput: boolean
+    activityLogEnabled: boolean
+    activityRetentionDays: number
+    activityHudVisible: boolean
     defaultUserSpaceId: string
     userSpaces: PersistedUserSpace[]
 }
@@ -121,6 +125,96 @@ export const DEFAULT_USER_SPACE_ID = 'space-main'
 export const DEFAULT_MCP_PORT = 14232
 export const MIN_MCP_PORT = 1024
 export const MAX_MCP_PORT = 65535
+export const DEFAULT_ACTIVITY_RETENTION_DAYS = 7
+export const MIN_ACTIVITY_RETENTION_DAYS = 1
+export const MAX_ACTIVITY_RETENTION_DAYS = 365
+
+/** Parses a valid retention period in days (1..365); returns null if invalid. */
+export function parseRetentionDays (value: unknown): number | null {
+    if (typeof value === 'number') {
+        return Number.isInteger(value) && value >= MIN_ACTIVITY_RETENTION_DAYS && value <= MAX_ACTIVITY_RETENTION_DAYS
+            ? value
+            : null
+    }
+    if (typeof value === 'string') {
+        const trimmed = value.trim()
+        if (!/^\d{1,3}$/.test(trimmed)) {
+            return null
+        }
+        const parsed = Number(trimmed)
+        return Number.isInteger(parsed) && parsed >= MIN_ACTIVITY_RETENTION_DAYS && parsed <= MAX_ACTIVITY_RETENTION_DAYS
+            ? parsed
+            : null
+    }
+    return null
+}
+
+export type ActivityCategory = 'terminal' | 'sftp' | 'tab' | 'space' | 'approval'
+
+export type ActivityActionKind =
+    | 'exec'
+    | 'input'
+    | 'signal'
+    | 'read'
+    | 'wait'
+    | 'session'
+    | 'sftp_transfer'
+    | 'sftp_file'
+    | 'tab'
+    | 'space'
+    | 'approval'
+
+export type ActivityStatus = 'running' | 'ok' | 'error' | 'timeout' | 'denied' | 'cancelled'
+
+export interface ActivityLogEntry {
+    id: string
+    spaceId: string
+    spaceName: string
+    spaceColor: string
+    tabId: string | null
+    tabLabel: string | null
+    paneIndex: number | null
+    target: string | null
+    category: ActivityCategory
+    actionKind: ActivityActionKind
+    tool: string
+    summary: string
+    command: string | null
+    inputKeycaps: string[] | null
+    path: string | null
+    bytes: number | null
+    exitCode: number | null
+    lineRange: string | null
+    pattern: string | null
+    matched: boolean | null
+    outputPreview: string | null
+    status: ActivityStatus
+    errorCode: string | null
+    startedAt: number
+    endedAt: number | null
+    durationMs: number | null
+    redacted?: boolean
+}
+
+export interface ActivitySpaceSummary {
+    spaceId: string
+    spaceName: string
+    spaceColor: string
+    isLive: boolean
+    count: number
+    lastActivityAt: number
+}
+
+export interface ActivityLogStats {
+    filePath: string
+    enabled: boolean
+    retentionDays: number
+    totalEntries: number
+    spaceCount: number
+    fileSizeBytes: number
+    oldestAt: number | null
+    newestAt: number | null
+}
 
 /** Parses a valid TCP port (1024..65535) from number or numeric string; returns null if invalid. */
 export function parseMcpPort (value: unknown): number | null {
@@ -165,6 +259,9 @@ export const DEFAULT_TABBY_SPACE_CONFIG: TabbySpaceConfig = {
     language: 'auto',
     customLocaleJson: '',
     autoTakeoverOnUserInput: false,
+    activityLogEnabled: true,
+    activityRetentionDays: DEFAULT_ACTIVITY_RETENTION_DAYS,
+    activityHudVisible: true,
     defaultUserSpaceId: DEFAULT_USER_SPACE_ID,
     userSpaces: [
         {
