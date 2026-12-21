@@ -1,0 +1,232 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "tabby-space Security Architecture",
+    "output": "security.architecture.html",
+    "quality_profile": "showcase",
+    "visual_preset": "classic",
+    "animation": "none",
+    "views": [
+      {
+        "id": "request-path",
+        "label": "MCP request path",
+        "focus": ["client", "http", "protocol", "bridge", "approval", "sftp"],
+        "note": "Trace a tool call from loopback HTTP through mandatory approval to execution."
+      },
+      {
+        "id": "approval-gate",
+        "label": "Mandatory approval gate",
+        "focus": ["bridge", "approval", "spaces", "runner", "sftp"],
+        "note": "High-risk actions prompt the user even when global approval mode is auto."
+      },
+      {
+        "id": "audit-and-config",
+        "label": "Config and audit stores",
+        "focus": ["installer", "client", "bridge", "log"],
+        "note": "Client configs and the 7-day activity log enforce symlink refusal and 0600 permissions."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "client",
+      "type": "external",
+      "label": "AI MCP Client",
+      "sublabel": "Streamable HTTP",
+      "pos": [40, 220],
+      "size": [140, 64]
+    },
+    {
+      "id": "installer",
+      "type": "security",
+      "label": "Client Installer",
+      "sublabel": "atomic wx 0600",
+      "pos": [40, 380],
+      "size": [140, 64],
+      "tag": "no symlinks"
+    },
+    {
+      "id": "http",
+      "type": "security",
+      "label": "Loopback HTTP",
+      "sublabel": "127.0.0.1:14232",
+      "pos": [260, 220],
+      "size": [146, 64],
+      "tag": "Host + Origin"
+    },
+    {
+      "id": "protocol",
+      "type": "backend",
+      "label": "MCP Protocol",
+      "sublabel": "tabby_space (41)",
+      "pos": [480, 220],
+      "size": [144, 64]
+    },
+    {
+      "id": "bridge",
+      "type": "backend",
+      "label": "Tabby Bridge",
+      "sublabel": "route & validate",
+      "pos": [700, 220],
+      "size": [140, 64]
+    },
+    {
+      "id": "approval",
+      "type": "security",
+      "label": "Approval Gate",
+      "sublabel": "mandatory UI check",
+      "pos": [700, 84],
+      "size": [140, 64],
+      "tag": "overrides auto"
+    },
+    {
+      "id": "spaces",
+      "type": "backend",
+      "label": "Space Manager",
+      "sublabel": "user / agent isolation",
+      "pos": [480, 84],
+      "size": [144, 64]
+    },
+    {
+      "id": "runner",
+      "type": "backend",
+      "label": "Command Runner",
+      "sublabel": "locked view + HUD",
+      "pos": [920, 84],
+      "size": [150, 64]
+    },
+    {
+      "id": "sftp",
+      "type": "security",
+      "label": "SFTP Transfer",
+      "sublabel": "O_NOFOLLOW + 4 MiB",
+      "pos": [920, 220],
+      "size": [150, 64],
+      "tag": "wx 0600"
+    },
+    {
+      "id": "log",
+      "type": "database",
+      "label": "Activity Log",
+      "sublabel": "redacted JSONL (7d)",
+      "pos": [700, 380],
+      "size": [140, 64],
+      "tag": "0600 local"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Tabby Process (Loopback Only)",
+      "wraps": ["http", "protocol", "bridge", "approval", "spaces", "runner", "sftp", "log"]
+    },
+    {
+      "kind": "security-group",
+      "label": "Security Perimeter",
+      "wraps": ["http", "approval"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "client-to-http",
+      "from": "client",
+      "to": "http",
+      "label": "POST /space",
+      "variant": "emphasis"
+    },
+    {
+      "id": "installer-writes-config",
+      "from": "installer",
+      "to": "client",
+      "label": "config",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "http-to-protocol",
+      "from": "http",
+      "to": "protocol",
+      "label": "Bearer"
+    },
+    {
+      "id": "protocol-to-bridge",
+      "from": "protocol",
+      "to": "bridge",
+      "label": "dispatch",
+      "labelDy": 24
+    },
+    {
+      "id": "bridge-checks-spaces",
+      "from": "bridge",
+      "to": "spaces",
+      "label": "ownership",
+      "fromSide": "left",
+      "toSide": "bottom"
+    },
+    {
+      "id": "bridge-asks-approval",
+      "from": "bridge",
+      "to": "approval",
+      "label": "gate",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelDx": 22
+    },
+    {
+      "id": "bridge-to-runner",
+      "from": "bridge",
+      "to": "runner",
+      "label": "exec",
+      "fromSide": "right",
+      "toSide": "left",
+      "labelDy": -24
+    },
+    {
+      "id": "bridge-to-sftp",
+      "from": "bridge",
+      "to": "sftp",
+      "label": "files",
+      "variant": "security",
+      "labelDy": 20
+    },
+    {
+      "id": "bridge-logs-activity",
+      "from": "bridge",
+      "to": "log",
+      "label": "redacted",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 36
+    }
+  ],
+  "cards": [
+    {
+      "dot": "slate",
+      "title": "Perimeter",
+      "items": [
+        "127.0.0.1 bind with single Host and Origin checks",
+        "SHA-256 Bearer auth, 4 MiB body and 256 session caps"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Approval Gate",
+      "items": [
+        "Forces UI prompt for tab_adopt and quick_connect",
+        "Gates .ssh, .aws, .env, /etc/cron* and SUID chmod"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Storage and SFTP",
+      "items": [
+        "Blocks UNC, /dev, Tabby config and symlinks (O_NOFOLLOW)",
+        "0600 atomic downloads and redacted 7-day JSONL log"
+      ]
+    }
+  ]
+}

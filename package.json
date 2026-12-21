@@ -40,6 +40,8 @@
     "test": "tsx --test tests/*.test.ts",
     "smoke": "node scripts/smoke-mcp.mjs",
     "audit:layout": "node scripts/audit-layout.mjs",
+    "verify:design": "node scripts/verify-forseti-design.mjs",
+    "docs:media": "node scripts/generate-readme-media.mjs",
     "install:tabby": "npm run build && node scripts/install-local.mjs",
     "check": "npm run typecheck && npm run test && npm run build",
     "prepublishOnly": "npm run check"

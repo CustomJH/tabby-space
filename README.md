@@ -1,55 +1,116 @@
 # tabby-space
 
-Multi-space terminal switcher and embedded loopback MCP server for [Tabby Terminal](https://tabby.sh/), inspired by `ego-browser` TaskSpaces.
+Multi-space terminal switcher, Agent Activity Timeline, and loopback MCP server for [Tabby Terminal](https://tabby.sh/), inspired by `ego-browser` TaskSpaces.
 
-Organize local shell and SSH tabs into separate user spaces (`Main`, `Space 2`, `Dev`, `Prod`), and let AI coding agents work inside isolated `Agent Spaces` over MCP without stealing your active focus or colliding with your input.
+Organize local shells and SSH sessions into separate user spaces (`Main`, `Space 2`, `Dev`, `Prod`). AI coding agents work inside isolated `Agent Spaces` over MCP without stealing active window focus, colliding with typing, or bypassing SFTP and SSH safety checks.
 
-[한국어 안내 바로가기](#tabby-space-한국어)
+[English](#tabby-space) | [한국어 안내](#tabby-space-한국어) | [MP4 Walkthrough](docs/assets/agent-workflow-demo.mp4)
 
-## Features
+![tabby-space three-step workflow demo](docs/assets/agent-workflow-demo.gif)
 
-### User Multi-Spaces and Profile Console
-- Click the 2x2 Spaces grid icon on Tabby's top-right toolbar (next to Sync and Settings) to open a full-window Multi-Space Overview with live 16:10 terminal previews.
-- Click `+ 새 스페이스` to create sequential spaces (`Space 2`, `Space 3`, ...) with distinct accent colors and switch directly into them. Rename or recolor any space later from `편집` or by double-clicking the space title. If you prefer naming spaces on creation, enable `스페이스 생성 시 이름·색상 직접 입력` in Settings or the Overview `관리` menu.
-- By default, extra spaces created during a session are cleared when Tabby exits (`Reset on exit`). Enable `Keep created spaces on Tabby exit` in Settings or the Overview `Manage` menu if you want them preserved across restarts.
-- Empty spaces open a single-row profile console with instant search across profile name, `user@host:port`, and group, `All / SSH / Local` filtering, one-click group filter chips with live counts, a `List / Grouped` collapsible section view, and keyboard navigation (`ArrowUp` / `ArrowDown` / `Enter`).
-- Enable an optional 54px side rail (`left` or `right`) and move tabs across spaces via the tab context menu (`Move to Space`).
+Three-step workflow (`9s`, `30fps` source rendered from `dist/.audit/demo/index.html`): live command streaming in the Manipulation HUD, Activity Timeline drawer with burst grouping and redacted output, and a mandatory approval gate blocking a sensitive SFTP upload even in `auto` mode.
 
-### Tabby Color Scheme and Theme Sync
-- Follows Tabby's active `Color scheme` (`dark`, `light`, `auto`, and custom schemes) and `Appearance -> Theme` automatically with contrast-checked tokens across the Start Page, Multi-Space Overview, terminal previews, 32px agent strip, approval cards, modal, side rail, toolbar icon, and `Spaces & MCP` settings.
-- Toggle `Tabby 색상 구성 연동` / `Sync Tabby color scheme` off at any time in Settings or the Overview Manage menu to return to the built-in dark flight-console palette.
+---
 
-### Bilingual UI (English / Korean) and Custom Language Patch
-- Built-in English and Korean UI translations automatically follow Tabby's language setting (`Auto (Tabby)`), or can be switched explicitly between `English` and `한국어` in Settings and the Overview Manage menu.
-- Users can export the full JSON key template (`Copy template`), edit strings or add another language, and load it directly via `Import JSON` or the inline JSON editor in `Settings -> Spaces & MCP`.
+## Feature Walkthrough
 
-### Isolated AI Agent Spaces
-- AI agents create dedicated `Agent Spaces` and run shell, SSH, or SFTP tasks in the background without stealing your active tab or window focus.
-- Inside an `Agent Space`, a docked 32px top status bar shows the active tool and ownership state (`running`, `delegated`, or `user takeover`) while shifting the terminal viewport down so no terminal line is covered.
-- Active Agent Spaces display a theme-aware, non-obstructive perimeter aurora frame and subtle edge curtains (`pointer-events: none`) that intensify while executing, shift to amber when delegated to the user, turn off when you take control, and honor both OS `prefers-reduced-motion` and Tabby's `no-animations` setting.
-- While an `Agent Space` is under AI control, user keyboard input, paste, hotkeys, and terminal/tab controls are locked so accidental input never disrupts running commands; clicking `직접 제어` (`Take control`) immediately unlocks full user control and pauses agent commands until control is returned.
-- For manual steps such as SSH 2FA or sudo passwords, agents call `space_hand_off`, pause until you confirm, and resume with `space_take_over`.
-- User-origin tabs adopted into an agent space (`tab_adopt`) cannot be closed by the agent and can only be released (`tab_release`).
+### Multi-Space Overview and Profile Console
 
-### Embedded Loopback MCP Server (Default Port `14232`)
-- Runs inside Tabby on `127.0.0.1` only (no external daemon required).
-- **Single Adapter Mode (default)**: exposes a single unified `tabby_space` tool (`{ action, params }`) covering all 41 operations plus `action: "help"`. Approve `tabby_space` once in `agy`, Claude Code, Codex, or Cursor to use every action without repeated per-tool approval prompts. Direct calls to all 41 tool names remain supported, and you can switch to exposing all 41 individual tools anytime in `Settings -> Spaces & MCP` (or per request via `?tools=individual`).
-- Change the listening port anytime (`1024-65535`) from `Settings -> Spaces & MCP` with instant restart and client drift detection.
-- **Streamable HTTP (Recommended)**: `http://127.0.0.1:14232/space` is the primary transport enabled out of the box (`/mcp` is also accepted as a backwards-compatible alias), with `GET /health` for status checks and an optional Legacy SSE (`/sse`) fallback toggle in Settings for older SSE-only clients.
-- Rejects non-loopback `Origin` headers to defend against DNS rebinding, supports an optional Bearer auth token, and strips SSH passwords, passphrases, and private keys from `profile_list`.
+Click the 2x2 Spaces grid icon on Tabby's top-right toolbar (or press `Cmd/Ctrl + Shift + O`) to open the Multi-Space Overview with live 16:10 terminal previews, agent status borders, and access to closed-space audit logs.
 
-### Command Approval Policy
-- Switch between `Auto execute (auto)` and `Require approval (approve)` globally in `Settings -> Spaces & MCP` or per space in the agent status bar.
-- In `approve` mode, mutating commands (`exec_command`, `send_input`, `tab_open`, `quick_connect`, `tab_adopt`, `tab_duplicate`, `tab_split`, `session_reconnect`, `ssh_keyboard_interactive`, and mutating `sftp_*` tools) queue a docked approval card inside Tabby with a live countdown timer and fail-closed timeout (`APPROVAL_TIMEOUT`). Emergency `command_abort` and read-only status/inspection tools remain available without blocking.
+![Multi-Space Overview showing isolated user and AI spaces](docs/assets/overview-spaces.png)
+
+- Click `+ New Space` to create sequential spaces (`Space 2`, `Space 3`, ...) with distinct accent colors, and rename or recolor any space from `Edit` or by double-clicking the title. Enable `Prompt for name & color when creating a space` to name spaces up front.
+- Extra spaces created during a session reset on Tabby exit by default (`Reset on exit`). Enable `Keep created spaces on Tabby exit` in Settings or the Overview `Manage` menu to persist them across restarts.
+- Empty spaces open a single-row profile console with instant search across name, `user@host:port`, and group, `All / SSH / Local` filtering, group chips with live counts, `List / Grouped` collapsible sections, and keyboard navigation (`ArrowUp` / `ArrowDown` / `Enter`).
+- Optional 54px side rail (`left` or `right`), automatic Tabby `Color scheme` and `Appearance -> Theme` contrast sync, and built-in English / Korean UI plus custom JSON locale patches.
+
+### Isolated AI Agent Spaces and Manipulation HUD
+
+AI agents run shell, SSH, and SFTP operations inside dedicated `Agent Spaces` without stealing your active tab or window focus.
+
+![Agent Mode showing docked top bar, perimeter aurora, and Manipulation HUD](docs/assets/agent-hud-live.png)
+
+- A docked 32px top status bar shows the active tool and ownership state (`running`, `delegated`, or `user takeover`) while shifting the terminal viewport down so no line is covered.
+- A theme-aware WebGL perimeter aurora (`pointer-events: none`) intensifies during active runs, turns amber when delegated to the user, turns off during user takeover, and respects both OS `prefers-reduced-motion` and Tabby's `no-animations` setting.
+- While an `Agent Space` is under AI control, stray keyboard input, paste, hotkeys, and tab-close controls are locked so accidental typing does not corrupt running commands. Click `Take control` (`직접 제어`) to unlock full user control immediately.
+- When the agent needs human intervention (such as SSH 2FA or `sudo` passwords), it calls `space_hand_off`, waits for confirmation, and resumes with `space_take_over`.
+- The bottom **Manipulation HUD** displays the active command (`$ terraform plan -out=tfplan`), inline keycap signals (`Ctrl+C`, `Enter`), elapsed timing, and SFTP upload/download progress.
+
+### Activity Timeline and 7-Day Local Audit Log
+
+Click the history button (`History N` / `기록 N`) in the Agent Bar, Overview, or `Settings -> Spaces & MCP` to slide open the right-hand Activity Timeline drawer without interrupting the terminal session.
+
+![Activity Timeline Drawer with burst grouping, filter counters, and command details](docs/assets/timeline-drawer.png)
+
+- **Primary-first cards**: Each row surfaces the `$ command`, directory plus highlighted basename for file operations, inline keycaps for keyboard signals, semantic action pills, quiet `OK` labels, and `RUN` / `ERR` / `WARN` badges.
+- **Burst grouping**: Consecutive successful `sftp_*` or buffer-read operations collapse into `×N` burst groups (toggleable anytime), while commands and errors stay flat and visible.
+- **Independent scrolling**: Scroll via mouse wheel, trackpad, or keyboard (`ArrowUp` / `ArrowDown` / `PageUp` / `PageDown` / `Home` / `End`) without leaking keystrokes into the locked SSH terminal view. Sticky date headers, live filter counts (`All / Ops / Files / Errors`), search clear (`×`), and a `Top` jump button keep long sessions readable.
+- **Closed-space retention**: Activity history is stored locally as `0600` JSONL (`activity-log.jsonl` inside Tabby's data directory) with configurable retention (default **7 days**), periodic compaction, and startup recovery that marks interrupted `running` entries as `cancelled`. Disabling persistent logging keeps the in-memory Manipulation HUD active.
+
+### MCP Client Registration and Settings
+
+Open `Settings -> Spaces & MCP` to manage the loopback server port, tool exposure mode, Bearer token, AI client registrations, approval policy, and closed-space audit logs from one panel.
+
+![Settings tab showing Streamable HTTP endpoint, client registration, and conflict detection](docs/assets/settings-spaces-mcp.png)
+
+- **Streamable HTTP (Recommended)**: `http://127.0.0.1:14232/space` (`/mcp` remains supported as a backwards-compatible alias), plus `GET /health` and an optional Legacy SSE (`/sse`) toggle for older SSE-only clients.
+- **Single Adapter Mode (default)**: Exposes one unified `tabby_space` tool (`{ action, params }`, including `action: "help"`) covering all 41 operations so MCP clients approve tool usage once instead of prompting per action. Direct calls to all 41 names remain supported, and you can switch to **Individual (41)** anytime in Settings or via `?tools=individual`.
+- **Drift and conflict detection**: Warns when a client entry's port or token is outdated (`Needs update`), or when another Tabby MCP plugin or `:5555` entry is co-installed.
+
+---
+
+## Security Controls (SFTP, SSH, and Loopback MCP)
+
+`tabby-space` enforces four boundary layers between local MCP clients, Tabby UI state, SFTP/SSH channels, and the local activity log.
+
+![tabby-space security architecture diagram](docs/assets/security-architecture.svg)
+
+[Interactive Security Architecture Diagram (HTML)](docs/diagrams/security.architecture.html)
+
+### 1. Client Config Guard (`clientInstaller.ts`)
+- Writes AI client configs atomically via temp file (`flag: 'wx'`) and rename while preserving existing entries and comments.
+- Refuses to overwrite symbolic-link configuration targets (`lstatSync().isSymbolicLink()`).
+- Enforces POSIX `0700` parent directories and `0600` file permissions whenever a Bearer auth token is configured.
+
+### 2. Loopback MCP Perimeter (`httpServer.ts`)
+- Binds strictly to `127.0.0.1` only (never `0.0.0.0` or LAN interfaces).
+- Counts raw `Host` headers and rejects missing, duplicate, non-loopback, port-mismatched, or userinfo-smuggled `Host` headers.
+- Validates `Origin` headers to reject empty strings, `null`, non-loopback origins, and embedded userinfo credentials.
+- Requires `Content-Type: application/json` on `POST` requests, supports constant-time SHA-256 `timingSafeEqual` Bearer authentication, and emits `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
+- Enforces a `4 MiB` HTTP request body limit, `15s` `headersTimeout` (with streaming `requestTimeout = 0` for SSE), and a `256` active Streamable HTTP session cap across `GET` and `POST` with idle eviction.
+
+### 3. Workspace Isolation and Mandatory Approval Gate (`bridgeHelpers.ts`, `tabbyBridge.ts`)
+- Global and per-space approval modes (`auto` vs `approve`). Agents cannot downgrade a global `approve` setting to `auto`.
+- Even when approval mode is `auto`, Tabby forces an explicit UI confirmation card for:
+  - `tab_adopt` on user-origin tabs or user-controlled spaces,
+  - `space_take_over` on user-controlled spaces,
+  - `space_select` or `tab_select` (`focusWindow: true`) switching away from your active space,
+  - `quick_connect` opening an ad-hoc SSH/Telnet/Socket connection to an unconfigured host,
+  - SFTP operations targeting sensitive **local** paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials`, shell RC/profile files, `~/Library/LaunchAgents`, `~/Library/Keychains`, `/etc/`, `/root/`, `/private/var/root/`, `.env` and `.env.*` excluding `.env.example`/`.sample`/`.template`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `id_rsa*`, `id_ed25519*`, `authorized_keys`),
+  - SFTP operations targeting sensitive **remote** paths (`/.ssh/`, `authorized_keys`, `id_*`, `.env` / `.env.*` except examples, `*.pem`, `*.key`, `/etc/shadow`, `/etc/gshadow`, `/etc/passwd`, `/etc/sudoers*`, `/etc/ssh`, `/etc/pam.d`, `/etc/cron*`, `/etc/systemd`, `/root/.ssh`),
+  - `sftp_chmod` requesting SUID (`4xxx`), SGID (`2xxx`), or world-writable (`xx2`) bits.
+- Emergency `command_abort` and read-only inspection calls stay responsive without blocking.
+
+### 4. SFTP, SSH Quick-Connect, and Activity Log (`sftpOperations.ts`, `activityLog.ts`)
+- **Remote SFTP path validation**: Rejects empty paths, ASCII control characters / NUL bytes, parent traversal (`..`, `../...`), and mutating operations against `/`.
+- **Local SFTP blocks**: Requires absolute local paths; rejects Windows UNC/network shares (`\\server\share` and `//server/share`), POSIX `/dev`, `/proc`, and `/sys` paths, macOS `/System/Volumes/Data` firmlink aliases, and Tabby's runtime configuration and plugin directories (including NTFS ADS `::$DATA` and trailing-dot variants).
+- **Symlink and TOCTOU checks**: Validates both lexical paths and closest-existing-ancestor `realpath` results, rejects symbolic links on upload and download targets via `lstat`, opens upload files with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` plus post-open `fh.stat().isFile()`, writes downloads atomically via exclusive `wx` `0600` temp files, and re-validates the destination path before `rename`.
+- **Payload bounds**: Both `sftp_read` and `sftp_write` enforce a `4 MiB` bound (`decodeSftpWritePayload` validates base64 length and characters in O(n) time).
+- **SSH `quick_connect` guard**: Rejects control characters, embedded whitespace, leading-dash flags (`-oProxyCommand=...`), out-of-range ports, and plaintext `user:<secret>@host` URI credentials before any profile is resolved.
+- **Credential redaction and `0600` JSONL log**: `maskSensitiveText` redacts key/value secrets, Bearer tokens, CLI secret flags (`--api-key`, `--password`, `--token`, etc.), URI userinfo passwords, PEM/OpenSSH private key blocks (`[REDACTED PRIVATE KEY]`), and common provider token prefixes before writing to disk. `ActivityLogStore` creates its directory with `0700`, refuses symlinked log files (`lstatSync`), and compacts atomically using `flag: 'wx'` and mode `0600`.
+- **`profile_list` scrubbing**: Strips SSH passwords, passphrases, and private keys before returning saved profile summaries to MCP clients.
+
+---
 
 ## Installation
 
 ### From Tabby Plugin Manager
 1. Open Tabby `Settings -> Plugins`.
-2. Search for `space` (Tabby strips the `tabby-` prefix; on Tabby `v1.0.238`, newly published plugins may appear near the bottom of `Available` until search-relevance sorting ships).
+2. Search for `space` (Tabby strips the `tabby-` prefix; on Tabby `v1.0.238`, newly published plugins may appear near the bottom of `Available`).
 3. Click **Get** and restart Tabby completely (`Cmd + Q` on macOS, then reopen).
 
-Or install directly into Tabby's plugins directory from npm:
+Or install from npm inside Tabby's plugins directory:
 ```bash
 # macOS
 cd "$HOME/Library/Application Support/tabby/plugins" && npm install tabby-space
@@ -64,42 +125,23 @@ npm run check
 npm run install:tabby
 ```
 
-`npm run install:tabby` copies only `package.json` (without `devDependencies`) and `dist/` into your local Tabby plugins directory so Tabby never loads duplicate Angular or `tabby-core` copies. Restart Tabby completely after installing.
+`npm run install:tabby` copies only `package.json` (without `devDependencies`) and `dist/` into your local Tabby plugins directory so Tabby never loads duplicate Angular or `tabby-core` instances.
+
+---
 
 ## Connect MCP Clients (Default Port `14232`)
 
 **Streamable HTTP (Recommended):** `http://127.0.0.1:14232/space`
 
-### One-Click Auto-Install Inside Tabby (Recommended)
-Open `Settings -> Spaces & MCP -> 2. MCP Client Connect & Auto-Install`. `tabby-space` automatically detects installed clients on your machine and registers the Streamable HTTP endpoint (`http://127.0.0.1:14232/space`) with one click (while preserving all existing servers and comments):
+Open `Settings -> Spaces & MCP -> 2. MCP Client Connect & Auto-Install` to detect and register supported clients with one click:
+- `~/.claude.json` (CLI JSON)
+- `~/.codex/config.toml` (TOML)
+- `~/.gemini/config/mcp_config.json` (JSON)
+- `~/.cursor/mcp.json` (JSON)
+- `~/.codeium/windsurf/mcp_config.json` (JSON)
+- `Code/User/mcp.json` (JSON)
 
-- **Claude Code** (`~/.claude.json`)
-- **Codex CLI** (`~/.codex/config.toml`)
-- **Antigravity (`agy`)** (`~/.gemini/config/mcp_config.json`)
-- **Cursor** (`~/.cursor/mcp.json`)
-- **Windsurf** (`~/.codeium/windsurf/mcp_config.json`)
-- **VS Code** (`User/mcp.json`)
-
-Click **Register AI** on the Start Page, Multi-Space Overview (`Manage` menu or top bar), or `Settings -> Spaces & MCP` (right next to the `/space` endpoint URL or in Section 2) to register or re-sync every detected AI client at once, or click **Install / Update / Remove** per client. If you change the port or Bearer token later, affected clients are flagged as `Needs update`.
-
-### Manual CLI / JSON Setup
-
-#### Claude Code
-```bash
-claude mcp add --scope user --transport http tabby-space http://127.0.0.1:14232/space
-```
-
-#### Codex CLI
-```bash
-codex mcp add tabby-space --url http://127.0.0.1:14232/space
-```
-
-#### Antigravity (`agy`)
-```bash
-agy mcp add tabby-space http://127.0.0.1:14232/space
-```
-
-#### MCP JSON (Cursor / Antigravity / Other Clients)
+### Generic MCP JSON Snippet
 ```json
 {
   "mcpServers": {
@@ -111,11 +153,13 @@ agy mcp add tabby-space http://127.0.0.1:14232/space
 }
 ```
 
-## MCP Tools (Single `tabby_space` Adapter + 41 Operations)
+---
 
-By default, `tools/list` exposes one unified `tabby_space` tool (`{ "action": "<operation>", "params": { ... } }`, plus `action: "help"` to inspect exact JSON schemas) so MCP clients only ask for tool approval once. Switch **MCP tool exposure** to **Individual (41)** in Settings (or connect with `?tools=individual`) to list all 41 tools separately.
+## MCP Tool Catalog (41 Operations)
 
-| Category | Actions / Tools |
+By default, `tools/list` exposes a single `tabby_space` adapter (`{ "action": "<operation>", "params": { ... } }`, plus `action: "help"`). Direct calls to any of the 41 operation names remain supported, and **Individual (41)** mode can be toggled in Settings or per session via `?tools=individual`.
+
+| Category | Operations |
 | --- | --- |
 | Space control (6) | `space_list`, `space_create`, `space_select`, `space_hand_off`, `space_take_over`, `space_finish` |
 | Profiles and quick connect (2) | `profile_list`, `quick_connect` |
@@ -123,44 +167,108 @@ By default, `tools/list` exposes one unified `tabby_space` tool (`{ "action": "<
 | Terminal control and sessions (9) | `exec_command` (`sentinel`/`powershell`/`cmd`/`raw`, `onTimeout`), `send_input`, `read_buffer`, `wait_for_output`, `command_status`, `command_abort`, `session_reconnect`, `ssh_keyboard_interactive`, `session_environment` |
 | SFTP and file transfers (13) | `sftp_list`, `sftp_stat`, `sftp_read`, `sftp_write`, `sftp_mkdir`, `sftp_delete`, `sftp_rename`, `sftp_chmod`, `sftp_upload`, `sftp_download`, `sftp_transfer_status`, `sftp_transfer_list`, `sftp_transfer_cancel` |
 
-## Development and Verification
+---
+
+## Development, Media Generation, and Verification
 
 ```bash
-npm run check            # typecheck + unit tests + production webpack bundle
-npm run smoke            # live MCP smoke test against running Tabby on 127.0.0.1:14232
-npm run smoke -- --keep  # keep the test Agent Space open in Tabby for visual inspection
+npm run check                        # tsc --noEmit + 73 unit tests + production webpack bundle
+npm run audit:layout                 # headless KO/EN layout audit across 58 checks
+npm run audit:layout -- --screenshots # save rendered UI screenshots under dist/.audit/shots
+npm run verify:design                # Forseti v10 (edge/layout/preference/motion), freyja-gate, slop, freyja-demo, asgard-arch
+npm run docs:media                   # regenerate architecture HTML/SVG, demo MP4/GIF, and screenshot crops
+npm run smoke                        # live MCP smoke test against running Tabby on 127.0.0.1:14232
+npm run smoke -- --keep              # keep the test Agent Space open for visual inspection
 ```
 
 ---
 
 ## tabby-space (한국어)
 
-Tabby 터미널에 사용자 다중 스페이스와 AI 에이전트 전용 스페이스(내장 MCP 서버)를 추가하는 플러그인입니다.
+Tabby 터미널에 사용자 다중 스페이스, AI 작업 타임라인, 내장 루프백 MCP 서버를 추가하는 플러그인입니다.
 
-`ego-browser`의 TaskSpace 구조를 터미널에 맞게 옮겼습니다. 사용자는 여러 스페이스로 로컬 셸과 SSH 탭을 나눠 쓰고, AI 에이전트는 별도 `Agent Space`에서 사용자 포커스를 빼앗지 않고 터미널·SSH·SFTP 작업을 수행합니다.
+`ego-browser`의 TaskSpace 구조를 터미널에 맞게 옮겼습니다. 사용자는 여러 스페이스로 로컬 셸과 SSH 탭을 분리해 사용하고, AI 에이전트는 격리된 `Agent Space`에서 사용자 포커스를 빼앗거나 입력을 방해하지 않으며 터미널·SSH·SFTP 작업을 수행합니다.
 
-### 주요 기능
+[MP4 데모 보기](docs/assets/agent-workflow-demo.mp4)
 
-- **사용자 다중 스페이스와 프로필 콘솔**: 우측 상단 툴바의 2x2 격자 아이콘을 누르면 전체 창 멀티 스페이스 오버뷰가 열리고 각 스페이스의 실시간 16:10 터미널 미리보기를 볼 수 있습니다. `+ 새 스페이스`를 누르면 `Space 2`, `Space 3` 순으로 자동 생성되어 바로 전환되며, 필요하면 설정이나 오버뷰 `관리` 메뉴에서 생성 시 이름·색상 입력 모달과 `Tabby 종료 시 생성된 스페이스 유지` 여부(기본값: 종료 시 초기화)를 켜고 끌 수 있습니다. 빈 스페이스에서는 프로필명·`user@host:port`·그룹을 즉시 검색하고, 원클릭 그룹 필터 바와 `목록 / 그룹별` 접이식 섹션 보기로 원하는 프로필을 빠르게 찾아 키보드로 실행합니다.
-- **Tabby 색상 구성 실시간 연동**: Tabby 설정의 `색상 구성`(다크·라이트·자동·커스텀)과 `외관 -> 테마`를 바꾸면 시작 화면, 멀티 스페이스, 터미널 미리보기, 32px 에이전트 바, 승인 패널, 모달, 측면 레일, 설정 화면 색상이 즉시 함께 바뀝니다. 원하면 `Tabby 색상 구성 연동`을 꺼서 기본 다크 팔레트로 고정할 수 있습니다.
-- **영문·한국어 언어 지원 및 사용자 언어 패치(JSON)**: 기본값 `자동 (Tabby)`으로 Tabby 언어 설정을 자동 감지하며, 설정이나 오버뷰 `관리` 메뉴에서 `한국어`·`English`를 바로 전환할 수 있습니다. `Spaces & MCP` 설정에서 `템플릿 복사`로 전체 키 JSON을 내려받아 수정한 뒤 `JSON 불러오기`나 직접 편집으로 사용자 언어 패치를 적용할 수 있습니다.
-- **에이전트 전용 스페이스, 오로라 효과 및 제어권 보호**: 에이전트 스페이스 상단에 32px 도킹 상태 바가 표시되고 터미널 영역이 아래로 밀려 출력 행을 가리지 않습니다. 에이전트가 동작 중인 스페이스에서는 터미널 본문을 가리지 않는 테마 연동 오로라 테두리와 가장자리 커튼이 표시되며, 수동 위임 시 앰버 톤으로 바뀌고 사용자 제어 시 꺼집니다. AI 제어 중에는 터미널 입력·붙여넣기·단축키·탭 조작이 잠겨 오입력을 막으며, 사용자가 `직접 제어`를 눌렀을 때만 사용자 제어로 전환됩니다. SSH 2FA나 비밀번호 입력이 필요할 때는 `space_hand_off`로 사용자에게 넘기고, 완료 후 `space_take_over`로 이어받습니다.
-- **내장 루프백 MCP 서버 (기본 포트 `14232`, Streamable HTTP 기본·단일 어댑터 기본값)**: 별도 데몬 없이 `127.0.0.1` 루프백 전용으로 **Streamable HTTP (권장): `http://127.0.0.1:14232/space`**(기존 `/mcp` 경로도 하위 호환 지원)와 상태 확인(`/health`)을 기본 제공하며, 구버전 전용 레거시 SSE(`/sse`)는 필요할 때만 설정에서 켤 수 있습니다. 기본값인 **단일 어댑터 모드(`tabby_space` 1개 도구)**를 쓰면 Antigravity(`agy`), Claude Code, Codex, Cursor에서 도구 허용을 한 번만 승인해도 41개 기능 전체(`action` + `params`, `action: "help"` 포함)를 반복 팝업 없이 사용할 수 있으며, 설정에서 41개 개별 도구 노출로 언제든 전환할 수 있습니다.
-- **명령 승인 정책**: `자동 실행 (auto)`과 `명령 승인 (approve)`을 전역 또는 스페이스별로 전환할 수 있습니다. 승인 모드에서는 명령 실행, 입력 전송, 연결·분할, SSH 인증 응답, SFTP 변경·전송 전에 승인 카드와 카운트다운이 표시되며 제한 시간 초과 시 안전하게 거절됩니다. 긴급 중단(`command_abort`)과 읽기 전용 상태 조회는 승인 없이 바로 동작합니다.
-- **41개 내장 MCP 기능**: 스페이스 제어(6), 프로필·빠른 연결(2), 탭·분할 패인 관리(11), 터미널 실행·다중 셸(`sentinel`/`powershell`/`cmd`/`raw`)·재연결·SSH MFA 응답·환경 조회(9), SFTP 파일 조작·스트리밍 업로드/다운로드·유휴 채널 자동 복구(13)를 모두 Agent Space 격리 모델 위에서 제공합니다.
+![tabby-space 3단계 워크플로우 데모](docs/assets/agent-workflow-demo.gif)
+
+3단계 워크플로우(`9s`, `dist/.audit/demo/index.html`에서 `30fps`로 렌더링): 조작 HUD 실시간 명령 스트리밍, 연속 묶음·마스킹이 적용된 활동 타임라인, `auto` 모드에서도 민감한 SFTP 업로드를 막는 필수 승인 게이트.
+
+### 주요 화면과 기능
+
+#### 1. 멀티 스페이스 오버뷰 및 프로필 콘솔
+
+우측 상단 툴바의 2x2 격자 아이콘을 누르거나 `Cmd/Ctrl + Shift + O`를 누르면 전체 창 멀티 스페이스 오버뷰가 열립니다. 각 스페이스의 실시간 16:10 터미널 미리보기와 종료된 스페이스의 작업 기록 버튼(`기록 N`)을 확인할 수 있습니다.
+
+![멀티 스페이스 오버뷰 화면](docs/assets/overview-spaces.png)
+
+- `+ 새 스페이스`를 누르면 `Space 2`, `Space 3` 순으로 고유 색상과 함께 생성되어 바로 전환됩니다. 필요하면 `관리` 메뉴나 설정에서 생성 시 이름·색상 입력 모달과 `Tabby 종료 시 생성된 스페이스 유지` 옵션(기본값: 종료 시 초기화)을 조정할 수 있습니다.
+- 빈 스페이스에서는 프로필명, `user@host:port`, 그룹을 즉시 검색하고 `전체 / SSH / 로컬` 필터, 그룹 칩, `목록 / 그룹별` 접이식 섹션, 키보드(`ArrowUp` / `ArrowDown` / `Enter`)로 바로 실행합니다.
+- 좌·우 54px 측면 레일, Tabby `색상 구성` 및 `외관 -> 테마` 자동 연동, 한국어·English 전환 및 사용자 정의 JSON 언어 패치를 지원합니다.
+
+#### 2. 격리된 AI 에이전트 스페이스와 조작 HUD
+
+에이전트 스페이스 안에서는 상단 32px 도킹 상태 바와 테마 연동 WebGL 오로라 테두리(`pointer-events: none`)가 현재 소유권과 실행 중인 도구를 표시합니다.
+
+![에이전트 모드 상단 바, 오로라 효과 및 조작 HUD](docs/assets/agent-hud-live.png)
+
+- AI 제어 중에는 터미널 키보드 입력, 붙여넣기, 단축키, 탭 닫기가 잠겨 오입력을 방지합니다. 사용자가 `직접 제어`를 누르면 즉시 제어권이 돌아옵니다.
+- 2FA나 `sudo` 비밀번호처럼 사람 개입이 필요한 단계에서는 `space_hand_off`로 사용자에게 넘긴 뒤 완료 후 `space_take_over`로 이어받습니다.
+- 하단 **조작 HUD**에는 지금 실행 중인 명령(`$ terraform plan -out=tfplan`), 전송한 키캡(`Ctrl+C`, `Enter`), 경과 시간, SFTP 업로드·다운로드 진행률이 표시됩니다.
+
+#### 3. 활동 타임라인 드로어 및 7일 로컬 감사 로그
+
+에이전트 바, 오버뷰, `설정 -> Spaces & MCP`의 `기록 N` 버튼을 누르면 우측 슬라이드오버 타임라인 드로어가 열립니다.
+
+![활동 타임라인 드로어 화면](docs/assets/timeline-drawer.png)
+
+- **핵심 정보 우선 카드**: 각 항목은 `$ 명령어`, 파일 경로(디렉터리 + 파일명 강조), 인라인 키캡, 의미별 배지로 구성되며 정상(`OK`) 상태는 차분하게, 실행 중(`RUN`)과 오류(`ERR`)는 뚜렷하게 구분됩니다.
+- **연속 작업 묶음**: 연속된 정상 SFTP 작업이나 버퍼 읽기를 `×N` 그룹으로 접어 보여 주며(`연속 묶음` 토글 지원), 명령 실행과 오류는 항상 펼쳐진 상태로 유지됩니다.
+- **독립 스크롤과 키보드 탐색**: 마우스 휠, 트랙패드, 방향키·`PageUp`/`PageDown`/`Home`/`End` 스크롤이 AI 잠금 터미널로 새지 않고 타임라인 안에서만 동작합니다. 날짜 고정 헤더, 실시간 필터 건수(`전체 / 조작 / 파일 / 오류`), 검색어 지우기(`×`), 상단 이동 버튼을 제공합니다.
+- **7일 로컬 `0600` JSONL 보관**: 작업 기록은 Tabby 데이터 디렉터리의 `activity-log.jsonl`에 기본 7일간 보관되며 스페이스를 닫거나 Tabby를 재시작해도 유지됩니다. 기록 저장을 꺼도 메모리 기반 조작 HUD는 계속 동작합니다.
+
+#### 4. MCP 클라이언트 등록 및 설정
+
+`설정 -> Spaces & MCP`에서 서버 포트, 도구 노출 방식(`단일 어댑터 1개` / `개별 도구 41개`), Bearer 토큰, 승인 정책, 종료된 스페이스 이력을 한곳에서 관리합니다.
+
+![Spaces & MCP 설정 탭 화면](docs/assets/settings-spaces-mcp.png)
+
+- **Streamable HTTP(권장)**: 기본 주소는 `http://127.0.0.1:14232/space`입니다. 구버전 `/mcp` 별칭과 상태 확인(`/health`)도 함께 제공합니다.
+- **단일 어댑터 모드(기본값)**: `tabby_space` 도구 1개로 41개 작업(`action: "help"` 포함)을 모두 실행하므로 클라이언트에서 도구 승인을 한 번만 거치면 됩니다.
+- **드리프트 및 충돌 감지**: 포트나 토큰이 바뀐 클라이언트는 `업데이트 필요`로 표시하며, 다른 Tabby MCP 플러그인이나 `:5555` 항목이 함께 설치되어 있으면 경고 배너를 띄웁니다.
+
+### 보안 통제 항목 (SFTP / SSH / 루프백 MCP)
+
+![tabby-space 보안 아키텍처 다이어그램](docs/assets/security-architecture.svg)
+
+[인터랙티브 보안 아키텍처 다이어그램 (HTML)](docs/diagrams/security.architecture.html)
+
+| 경계 계층 | 적용된 통제 항목 |
+| --- | --- |
+| 1. 클라이언트 설정 보호 (`clientInstaller.ts`) | 심링크 설정 파일 덮어쓰기 거부(`lstatSync`), `flag: 'wx'` 원자적 임시 파일 쓰기, 인증 토큰 포함 시 `0700` 디렉터리 및 `0600` 권한 적용 |
+| 2. 루프백 MCP 경계 (`httpServer.ts`) | `127.0.0.1` 전용 바인딩, raw `Host` 헤더 단일성 및 DNS 리바인딩 검증, `Origin`의 빈 값·`null`·비루프백·userinfo 위조 차단, `application/json` 검사, SHA-256 `timingSafeEqual` Bearer 인증, `nosniff`·`no-store`, `4 MiB` 본문 상한, `15s` `headersTimeout`, `GET`/`POST` 합산 최대 `256` 세션 상한 |
+| 3. 필수 사용자 승인 게이트 (`bridgeHelpers.ts`, `tabbyBridge.ts`) | `auto` 모드에서도 사용자 탭 편입(`tab_adopt`), 사용자 제어 스페이스 인계(`space_take_over`), 화면 전환(`space_select`/`tab_select`), 비등록 호스트 연결(`quick_connect`), 민감 로컬·원격 SFTP 경로(`.ssh`, `.aws`, `.gnupg`, `.kube`, `.env*`, `*.pem`, `*.key`, `/etc/shadow`, `/etc/sudoers*`, `/etc/cron*`, `/private/var/root/`, `authorized_keys` 등), 위험한 `sftp_chmod`(SUID `4xxx`, SGID `2xxx`, 기타 쓰기 `xx2`)는 반드시 Tabby UI 승인을 요구 |
+| 4. SFTP·SSH·감사 로그 (`sftpOperations.ts`, `activityLog.ts`) | 절대 경로 필수, Windows UNC/SMB 공유 및 `/dev`·`/proc`·`/sys`·`/System/Volumes/Data` 차단, Tabby 설정·플러그인(`config.yaml`, `plugins/`, `tabby-space/`, NTFS ADS·trailing dot 변형 포함) 자가 수정 차단, `lstat`+`realpath` 심링크 거부, 업로드 시 `O_RDONLY \| O_NOFOLLOW \| O_NONBLOCK` + `fh.stat().isFile()` 검증, 다운로드 `wx` `0600` 원자적 임시 파일 및 이름 변경 직전 재검증, `sftp_read`/`sftp_write` `4 MiB` 상한(선형 base64 검증), 원격 `..` 탐색·`/` 변경 차단, `quick_connect`의 `-oProxyCommand` 플래그·포트 범위·제어문자·평문 `user:<secret>@host` 차단, 로그 저장 전 비밀값·URI 자격 증명·CLI 플래그·개인키 블록 자동 마스킹, `0600` 심링크 거부 JSONL 로그 |
 
 ### 설치 및 실행
 
-- **Tabby 플러그인 탭 설치**: Tabby `설정 -> 플러그인`에서 `space`를 찾아 설치한 뒤 Tabby를 완전히 종료(`Cmd + Q`)하고 다시 실행합니다. Tabby `v1.0.238`에서는 신규 플러그인이 `Available` 목록 아래쪽에 표시될 수 있으며, 터미널에서 Tabby 플러그인 폴더로 이동해 `npm install tabby-space`로 바로 설치할 수도 있습니다.
-- **소스에서 직접 빌드·설치**:
+- **Tabby 플러그인 탭 설치**: `설정 -> 플러그인`에서 `space`를 검색해 설치한 뒤 Tabby를 완전히 종료(`Cmd + Q`)하고 다시 실행합니다.
+- **소스에서 빌드 및 설치**:
   ```bash
   npm install --legacy-peer-deps
   npm run check
+  npm run audit:layout
+  npm run verify:design
   npm run install:tabby
   ```
-- **원클릭 AI 클라이언트 일괄 등록**: 시작 화면 우측 상단, 멀티 스페이스 오버뷰(상단 바 및 `관리` 메뉴), `설정 -> Spaces & MCP` 상단(`http://127.0.0.1:14232/space` 복사 옆 `AI 일괄 등록`)과 `2. MCP 클라이언트 연결 및 원클릭 설치` 어디서든 클릭 한 번으로 Claude Code, Codex CLI, Antigravity(`agy`), Cursor, Windsurf, VS Code 중 이 PC에 감지된 도구를 모두 일괄 등록·재동기화합니다. 기존 설정과 주석은 그대로 보존됩니다.
-- **동작 확인**: Tabby 재실행 후 `npm run smoke`로 실제 MCP 연결과 명령 실행을 검증합니다.
+- **시각 에셋 재생성 및 라이브 점검**:
+  ```bash
+  npm run audit:layout -- --screenshots
+  npm run docs:media
+  npm run smoke
+  ```
 
-## License
+### 라이선스
 
 MIT
