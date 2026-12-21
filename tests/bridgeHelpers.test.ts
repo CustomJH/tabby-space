@@ -7,6 +7,7 @@ import {
     guardTopTabUserClose,
     isSpaceAiControlled,
     isTerminalSessionClosed,
+    matchSavedProfileForQuickConnect,
     observeSplitTabPanes,
     PaneOwnershipEntry,
     parseQuickConnectQuery,
@@ -679,10 +680,65 @@ test('parseQuickConnectQuery blocks option/control/password injection and requir
     assert.deepEqual(parseQuickConnectQuery('ssh://ops@10.0.0.5:2222')?.query, 'ops@10.0.0.5:2222')
 
     assert.equal(requiresMandatoryUserApproval({ action: 'quick_connect' }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'quick_connect', matchesSavedProfile: false }), true)
+    assert.equal(requiresMandatoryUserApproval({ action: 'quick_connect', matchesSavedProfile: true }), false)
     assert.equal(requiresMandatoryUserApproval({ action: 'sftp_guardrail', sensitivePath: true }), true)
     assert.equal(requiresMandatoryUserApproval({ action: 'sftp_guardrail', dangerousChmod: true }), true)
     assert.equal(requiresMandatoryUserApproval({ action: 'sftp_guardrail', sensitivePath: false, dangerousChmod: false }), false)
     assert.equal(repairQuickConnectProfile({ type: 'ssh', options: { host: '10.0.0.5', port: -22 } }), null)
     assert.equal(repairQuickConnectProfile({ type: 'ssh', options: { host: '::1', port: 99999 } }), null)
     assert.equal(repairQuickConnectProfile({ type: 'ssh', options: { host: '10.0.0.5', port: 2222 } })?.options && (repairQuickConnectProfile({ type: 'ssh', options: { host: '10.0.0.5', port: 2222 } })!.options as { port: number }).port, 2222)
+})
+
+test('matchSavedProfileForQuickConnect matches registered profiles and rejects mismatched user, port, scheme, or unknown hosts', () => {
+    const saved = [
+        { id: 'p-ssh-alias', name: 'lab-alias', type: 'ssh', options: { host: '172.16.30.141', user: 'nurirnd', port: 22 } },
+        { id: 'p-ipv6', name: 'loopback6', type: 'ssh', options: { host: '::1', user: 'ops', port: 2222 } },
+    ]
+    assert.equal(matchSavedProfileForQuickConnect('172.16.30.141', saved)?.id, 'p-ssh-alias')
+    assert.equal(matchSavedProfileForQuickConnect('nurirnd@172.16.30.141', saved)?.id, 'p-ssh-alias')
+    assert.equal(matchSavedProfileForQuickConnect('ssh://nurirnd@172.16.30.141', saved)?.id, 'p-ssh-alias')
+    assert.equal(matchSavedProfileForQuickConnect('root@172.16.30.141', saved), null)
+    assert.equal(matchSavedProfileForQuickConnect('172.16.30.141:2222', saved), null)
+    assert.equal(matchSavedProfileForQuickConnect('telnet://172.16.30.141', saved), null)
+    assert.equal(matchSavedProfileForQuickConnect('198.51.100.9', saved), null)
+    assert.equal(matchSavedProfileForQuickConnect('[::1]:2222', saved)?.id, 'p-ipv6')
+    assert.equal(matchSavedProfileForQuickConnect('ops@[::1]:2222', saved)?.id, 'p-ipv6')
+    assert.equal(matchSavedProfileForQuickConnect('[::1]:22', saved), null)
+
+    // Exact profile name match wins over earlier alias sharing the same host when no user is given.
+    const dupHost = [
+        { id: 'p-first', name: 'node-alias', type: 'ssh', options: { host: '172.16.30.141', user: 'alice', port: 22 } },
+        { id: 'p-named', name: '172.16.30.141', type: 'ssh', options: { host: '172.16.30.141', user: 'bob', port: 22 } },
+    ]
+    assert.equal(matchSavedProfileForQuickConnect('172.16.30.141', dupHost)?.id, 'p-named')
+    assert.equal(matchSavedProfileForQuickConnect('alice@172.16.30.141', dupHost)?.id, 'p-first')
+
+    // Missing options.port uses scheme default (ssh->22, telnet->23) and fails closed for unknown schemes.
+    const omittedPorts = [
+        { id: 't1', name: 't1', type: 'telnet', options: { host: '10.0.0.8' } },
+        { id: 's1', name: 's1', type: 'ssh', options: { host: '10.0.0.9' } },
+        { id: 'x1', name: 'x1', type: 'socket', options: { host: '10.0.0.10' } },
+    ]
+    assert.equal(matchSavedProfileForQuickConnect('telnet://10.0.0.8:22', omittedPorts), null)
+    assert.equal(matchSavedProfileForQuickConnect('telnet://10.0.0.8:23', omittedPorts)?.id, 't1')
+    assert.equal(matchSavedProfileForQuickConnect('ssh://10.0.0.9:22', omittedPorts)?.id, 's1')
+    assert.equal(matchSavedProfileForQuickConnect('socket://10.0.0.10:22', omittedPorts), null)
+})
+
+test('resolveQuickConnectFromProviders prefers ssh over telnet for bare host/IP queries', async () => {
+    const telnetProvider: QuickConnectProviderLike<{ type: string, options: Record<string, unknown> }> = {
+        id: 'telnet',
+        quickConnect: (q: string) => ({ type: 'telnet', options: { host: q, port: 23 } }),
+    }
+    const sshProvider: QuickConnectProviderLike<{ type: string, options: Record<string, unknown> }> = {
+        id: 'ssh',
+        quickConnect: (q: string) => ({ type: 'ssh', options: { host: q, port: 22 } }),
+    }
+
+    const bare = await resolveQuickConnectFromProviders('172.16.30.141', [telnetProvider, sshProvider])
+    assert.equal(bare?.type, 'ssh')
+
+    const explicitTelnet = await resolveQuickConnectFromProviders('telnet://172.16.30.141', [telnetProvider, sshProvider])
+    assert.equal(explicitTelnet?.type, 'telnet')
 })

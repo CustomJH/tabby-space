@@ -88,3 +88,37 @@ test('ApprovalManager approve mode supports allow, allow_space, deny, and space 
     mgr.decide(mgr.getPending()[0].id, 'allow_space')
     assert.equal(await pSpaceB, 'allow_space')
 })
+
+test('ApprovalManager preserves mandatory flag and defaults it to false', async () => {
+    const mgr = new ApprovalManager()
+    const pDefault = mgr.requestApproval({
+        effectiveMode: 'approve',
+        timeoutSec: 30,
+        spaceId: 'agent-1',
+        spaceName: 'Ops',
+        tabLabel: 't1',
+        tool: 'exec_command',
+        summary: 'Default approval',
+        detail: 'ls',
+    })
+    const pMandatory = mgr.requestApproval({
+        effectiveMode: 'approve',
+        timeoutSec: 30,
+        spaceId: 'agent-1',
+        spaceName: 'Ops',
+        tabLabel: null,
+        tool: 'quick_connect',
+        summary: 'Unregistered host',
+        detail: '198.51.100.9',
+        mandatory: true,
+    })
+
+    const pending = mgr.getPending()
+    assert.equal(pending.length, 2)
+    assert.equal(pending[0].mandatory, false)
+    assert.equal(pending[1].mandatory, true)
+
+    mgr.decide(pending[0].id, 'allow')
+    mgr.decide(pending[1].id, 'allow')
+    await Promise.all([pDefault, pMandatory])
+})

@@ -492,6 +492,17 @@ test('SFTP security guards enforce write cap, remote/local path validation, syml
     assert.equal(isSensitiveLocalSftpPath('/System/Volumes/Data/Users/demo/.config/gh/hosts.yml', fakeHome), true)
     assert.equal(isSensitiveLocalSftpPath('/System/Volumes/Data/private/etc/hosts', fakeHome), true)
 
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.gemini/antigravity-cli/brain/conv-1/scratch/out.json', fakeHome), false)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.claude/projects/foo/note.txt', fakeHome), false)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.codex/sessions/log.jsonl', fakeHome), false)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.gemini/config/mcp_config.json', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.gemini/oauth_creds.json', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.codex/config.toml', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.codex/auth.json', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.claude.json', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.claude/.credentials.json', fakeHome), true)
+    assert.equal(isSensitiveLocalSftpPath('/Users/demo/.cursor/mcp.json', fakeHome), true)
+
     assert.equal(isSensitiveRemoteSftpPath('/etc/shadow'), true)
     assert.equal(isSensitiveRemoteSftpPath('/etc/crontab'), true)
     assert.equal(isSensitiveRemoteSftpPath('/etc/cron.d/pwn'), true)

@@ -318,6 +318,8 @@ export async function resolveQuickConnectFromProviders<P extends { type?: string
 
     if (parsed.scheme && !parsed.restrictToProviderId) {
         candidates.sort((a, b) => (a.id === parsed.scheme ? -1 : b.id === parsed.scheme ? 1 : 0))
+    } else if (!parsed.scheme && !parsed.restrictToProviderId) {
+        candidates.sort((a, b) => (a.id === b.id ? 0 : a.id === 'ssh' ? -1 : b.id === 'ssh' ? 1 : 0))
     }
 
     for (const provider of candidates) {
@@ -341,6 +343,126 @@ export async function resolveQuickConnectFromProviders<P extends { type?: string
     }
 
     return null
+}
+
+interface ParsedQuickConnectTarget {
+    scheme: string | null
+    user: string | null
+    host: string
+    port: number | null
+}
+
+function parseQuickConnectTarget (parsed: ParsedQuickConnectQuery): ParsedQuickConnectTarget | null {
+    let authority = parsed.query
+    if (parsed.scheme && authority.toLowerCase().startsWith(`${parsed.scheme}://`)) {
+        authority = authority.slice(parsed.scheme.length + 3)
+    }
+
+    let user: string | null = null
+    let hostPort = authority
+    const atIdx = authority.lastIndexOf('@')
+    if (atIdx >= 0) {
+        user = authority.slice(0, atIdx)
+        hostPort = authority.slice(atIdx + 1)
+    }
+
+    let host = hostPort
+    let port: number | null = null
+    if (hostPort.startsWith('[')) {
+        const closeIdx = hostPort.indexOf(']')
+        if (closeIdx < 0) {
+            return null
+        }
+        host = hostPort.slice(1, closeIdx)
+        const rest = hostPort.slice(closeIdx + 1)
+        if (rest.startsWith(':')) {
+            const portStr = rest.slice(1)
+            if (!/^\d{1,5}$/.test(portStr)) {
+                return null
+            }
+            port = Number(portStr)
+            if (port < 1 || port > 65535) {
+                return null
+            }
+        } else if (rest.length > 0) {
+            return null
+        }
+    } else {
+        const firstColon = hostPort.indexOf(':')
+        const lastColon = hostPort.lastIndexOf(':')
+        if (firstColon >= 0 && firstColon === lastColon) {
+            const portStr = hostPort.slice(lastColon + 1)
+            if (!/^\d{1,5}$/.test(portStr)) {
+                return null
+            }
+            host = hostPort.slice(0, lastColon)
+            port = Number(portStr)
+            if (port < 1 || port > 65535) {
+                return null
+            }
+        }
+    }
+
+    if (!host) {
+        return null
+    }
+    return { scheme: parsed.scheme, user, host, port }
+}
+
+/** Matches a quick-connect query against saved user profiles so registered hosts do not trigger ad-hoc approval. */
+export function matchSavedProfileForQuickConnect<P extends { id?: string, name?: string, type?: string, options?: unknown }> (
+    rawQuery: string,
+    savedProfiles: ReadonlyArray<P>,
+): P | null {
+    const parsed = parseQuickConnectQuery(rawQuery)
+    if (!parsed) {
+        return null
+    }
+    const target = parseQuickConnectTarget(parsed)
+    if (!target) {
+        return null
+    }
+
+    const requiredType = target.scheme ?? 'ssh'
+    const hostLower = target.host.toLowerCase()
+    const rawLower = rawQuery.trim().toLowerCase()
+    let firstMatch: P | null = null
+
+    for (const profile of savedProfiles) {
+        if (profile.type?.toLowerCase() !== requiredType) {
+            continue
+        }
+        const opts = (profile.options && typeof profile.options === 'object')
+            ? profile.options as Record<string, unknown>
+            : {}
+        const optHost = typeof opts.host === 'string' ? opts.host.trim().toLowerCase() : ''
+        const profileName = typeof profile.name === 'string' ? profile.name.trim().toLowerCase() : ''
+        const hostMatches = optHost === hostLower || (!target.user && target.port === null && !target.scheme && profileName === hostLower)
+        if (!hostMatches) {
+            continue
+        }
+        if (target.user !== null) {
+            const optUser = typeof opts.user === 'string' ? opts.user : ''
+            if (optUser !== target.user) {
+                continue
+            }
+        }
+        if (target.port !== null) {
+            const defaultPort = requiredType === 'ssh' ? 22 : (requiredType === 'telnet' ? 23 : null)
+            const optPort = typeof opts.port === 'number' ? opts.port : defaultPort
+            if (optPort === null || optPort !== target.port) {
+                continue
+            }
+        }
+        if (!target.user && profileName === rawLower) {
+            return profile
+        }
+        if (!firstMatch) {
+            firstMatch = profile
+        }
+    }
+
+    return firstMatch
 }
 
 export interface SpaceOwnershipLike {
@@ -560,12 +682,12 @@ export type MandatoryApprovalContext =
     | { action: 'space_take_over', spaceOwnership: SpaceOwnership }
     | { action: 'space_select', activeSpaceId: string, targetSpaceId: string }
     | { action: 'tab_select', focusWindow: boolean, activeSpaceId: string, targetSpaceId: string }
-    | { action: 'quick_connect' }
+    | { action: 'quick_connect', matchesSavedProfile?: boolean }
     | { action: 'sftp_guardrail', sensitivePath?: boolean, dangerousChmod?: boolean }
 
 /**
  * Operations that seize a user-owned tab, reclaim a user-controlled space, switch the user's visible space,
- * open an ad-hoc quick-connect host, or touch sensitive SFTP paths / dangerous chmod bits always require
+ * open an unregistered quick-connect host, or touch sensitive SFTP paths / dangerous chmod bits always require
  * explicit Tabby approval regardless of `auto` approval mode.
  */
 export function requiresMandatoryUserApproval (ctx: MandatoryApprovalContext): boolean {
@@ -582,7 +704,7 @@ export function requiresMandatoryUserApproval (ctx: MandatoryApprovalContext): b
         case 'tab_select':
             return ctx.focusWindow && ctx.activeSpaceId !== ctx.targetSpaceId
         case 'quick_connect':
-            return true
+            return !ctx.matchesSavedProfile
         case 'sftp_guardrail':
             return Boolean(ctx.sensitivePath || ctx.dangerousChmod)
     }

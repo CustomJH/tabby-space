@@ -43,6 +43,7 @@ export class ApprovalManager {
         tool: string
         summary: string
         detail: string
+        mandatory?: boolean
     }): Promise<ApprovalDecision> {
         if (params.effectiveMode === 'auto') {
             return 'allow'
@@ -64,6 +65,7 @@ export class ApprovalManager {
             detail: params.detail,
             createdAt: now,
             expiresAt: now + timeoutMs,
+            mandatory: Boolean(params.mandatory),
         }
 
         return new Promise<ApprovalDecision>((resolve, reject) => {

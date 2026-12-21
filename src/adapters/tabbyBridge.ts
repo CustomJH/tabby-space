@@ -46,6 +46,7 @@ import {
     guardTopTabUserClose,
     isSpaceAiControlled,
     isTerminalSessionClosed as checkTerminalSessionClosed,
+    matchSavedProfileForQuickConnect,
     observeSplitTabPanes,
     OrderedSpaceTabEntry,
     PaneOwnershipEntry,
@@ -1029,18 +1030,25 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         if (!parseQuickConnectQuery(query)) {
             throw new SpaceError('INVALID_PARAMS', `Invalid or unsafe quick-connect target '${query}'`, { query })
         }
-        const profile = await this.resolveQuickConnectProfile(query)
+        const savedProfiles = await this.profiles.getProfiles({ includeBuiltin: false })
+        const matchedSaved = matchSavedProfileForQuickConnect(query, savedProfiles)
+        const profile = matchedSaved ?? await this.resolveQuickConnectProfile(query)
         if (!profile) {
             throw new SpaceError('QUICK_CONNECT_FAILED', `Could not parse quick-connect target '${query}'`, { query })
         }
 
-        const forceApproval = requiresMandatoryUserApproval({ action: 'quick_connect' })
+        const forceApproval = requiresMandatoryUserApproval({
+            action: 'quick_connect',
+            matchesSavedProfile: Boolean(matchedSaved),
+        })
         await this.ensureApproved(
             space,
             null,
             'quick_connect',
             `Quick connect (${profile.name || query})`,
-            `Target: ${query} (${profile.type})\nAd-hoc remote connection requires explicit approval.`,
+            matchedSaved
+                ? `Target: ${query} (${profile.type})\nMatched saved profile: ${matchedSaved.name || matchedSaved.id}`
+                : `Target: ${query} (${profile.type})\nUnregistered remote connection requires explicit approval.`,
             { forceApproval },
         )
         this.spaceManager.assertAgentControl(space.id)
@@ -3373,6 +3381,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                 tool,
                 summary,
                 detail,
+                mandatory: Boolean(options?.forceApproval),
             })
         } catch (err) {
             const errCode = err instanceof SpaceError ? err.code : 'INTERNAL_ERROR'

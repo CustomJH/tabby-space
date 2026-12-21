@@ -283,6 +283,7 @@ export interface ApprovalRequestInfo {
     detail: string
     createdAt: number
     expiresAt: number
+    mandatory?: boolean
 }
 
 export type ApprovalDecision = 'allow' | 'allow_space' | 'deny'
