@@ -122,3 +122,26 @@ test('ApprovalManager preserves mandatory flag and defaults it to false', async 
     mgr.decide(pending[1].id, 'allow')
     await Promise.all([pDefault, pMandatory])
 })
+
+test('ApprovalManager removes pending card and rejects when AbortSignal fires', async () => {
+    const mgr = new ApprovalManager()
+    const ac = new AbortController()
+    const pendingPromise = mgr.requestApproval({
+        effectiveMode: 'approve',
+        timeoutSec: 50,
+        spaceId: 'agent-1',
+        spaceName: 'Ops',
+        tabLabel: 't1',
+        tool: 'quick_connect',
+        summary: 'Disconnect test',
+        detail: '198.51.100.10',
+        signal: ac.signal,
+    })
+    assert.equal(mgr.getPending().length, 1)
+    ac.abort()
+    await assert.rejects(
+        () => pendingPromise,
+        (err: unknown) => err instanceof SpaceError && err.code === 'APPROVAL_DENIED',
+    )
+    assert.equal(mgr.getPending().length, 0)
+})

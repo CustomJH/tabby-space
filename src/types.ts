@@ -125,6 +125,7 @@ export const DEFAULT_USER_SPACE_ID = 'space-main'
 export const DEFAULT_MCP_PORT = 14232
 export const MIN_MCP_PORT = 1024
 export const MAX_MCP_PORT = 65535
+export const MAX_MCP_SAFE_WAIT_MS = 55_000
 export const DEFAULT_ACTIVITY_RETENTION_DAYS = 7
 export const MIN_ACTIVITY_RETENTION_DAYS = 1
 export const MAX_ACTIVITY_RETENTION_DAYS = 365
@@ -250,7 +251,7 @@ export const DEFAULT_TABBY_SPACE_CONFIG: TabbySpaceConfig = {
     mcpEnableLegacySse: false,
     mcpAuthToken: '',
     approvalMode: 'auto',
-    approvalTimeoutSec: 120,
+    approvalTimeoutSec: 50,
     railVisible: false,
     railPosition: 'left',
     promptOnSpaceCreate: false,
@@ -350,6 +351,10 @@ export interface ExecCommandResult {
     truncated: boolean
     durationMs: number
     mode: ExecMode
+    background?: boolean
+    pid?: number | null
+    stillRunning?: boolean
+    hint?: string
 }
 
 export interface RunningCommandInfo {

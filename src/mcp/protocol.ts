@@ -87,6 +87,7 @@ export interface McpToolBackend {
         query: string
         label?: string
         waitReadyMs?: number
+        signal?: AbortSignal
     }): Promise<{ tab: TabSnapshot }>
 
     listTabs (params?: { spaceId?: string, includeUserSpaces?: boolean }): Promise<{ tabs: TabSnapshot[] }>
@@ -96,6 +97,7 @@ export interface McpToolBackend {
         profileName?: string
         label?: string
         waitReadyMs?: number
+        signal?: AbortSignal
     }): Promise<{ tab: TabSnapshot }>
     adoptTab (params: { spaceId: string, tabId: string, label?: string }): Promise<{ tab: TabSnapshot }>
     releaseTab (params: { spaceId: string, tab: string }): Promise<{ tab: TabSnapshot }>
@@ -119,11 +121,13 @@ export interface McpToolBackend {
         command: string
         mode?: ExecMode
         onTimeout?: ExecTimeoutAction
+        background?: boolean
         paneIndex?: number
         timeoutMs?: number
         idleMs?: number
         maxChars?: number
         rawOutput?: boolean
+        signal?: AbortSignal
     }): Promise<ExecCommandResult>
     sendInput (params: {
         spaceId: string
@@ -150,6 +154,7 @@ export interface McpToolBackend {
         maxChars?: number
         rawOutput?: boolean
         paneIndex?: number
+        signal?: AbortSignal
     }): Promise<{
         output: string
         matched: boolean
@@ -216,6 +221,7 @@ export interface McpToolBackend {
         sync?: boolean
         maxBytes?: number
         paneIndex?: number
+        signal?: AbortSignal
     }): Promise<{ transfer: SftpTransferRecord }>
     sftpDownload (params: {
         spaceId: string
@@ -225,6 +231,7 @@ export interface McpToolBackend {
         sync?: boolean
         maxBytes?: number
         paneIndex?: number
+        signal?: AbortSignal
     }): Promise<{ transfer: SftpTransferRecord }>
     sftpTransferStatus (params: { transferId: string }): Promise<{ transfer: SftpTransferRecord }>
     sftpTransferList (params?: { spaceId?: string, status?: SftpTransferState }): Promise<{ transfers: SftpTransferRecord[] }>
@@ -243,12 +250,13 @@ export interface McpProtocolOptions {
 
 export interface McpRequestContext {
     toolMode?: McpToolMode
+    signal?: AbortSignal
 }
 
 export class McpProtocolHandler {
     private readonly serverInfo = {
         name: 'tabby-space',
-        version: '0.3.4',
+        version: '0.3.5',
     }
     private toolMode: McpToolMode
 
@@ -301,7 +309,7 @@ export class McpProtocolHandler {
 
         try {
             const effectiveMode = context?.toolMode ?? this.toolMode
-            const result = await this.dispatchMethod(req.method, req.params ?? {}, effectiveMode)
+            const result = await this.dispatchMethod(req.method, req.params ?? {}, effectiveMode, context?.signal)
             return { jsonrpc: '2.0', id, result }
         } catch (err) {
             if (err instanceof RpcProtocolError) {
@@ -324,6 +332,7 @@ export class McpProtocolHandler {
         method: string,
         params: Record<string, unknown>,
         toolMode: McpToolMode,
+        signal?: AbortSignal,
     ): Promise<unknown> {
         switch (method) {
             case 'initialize': {
@@ -335,12 +344,14 @@ export class McpProtocolHandler {
                     ? [
                         'tabby-space isolates AI terminal work into dedicated Agent Spaces separate from user spaces.',
                         'Call the single `tabby_space` adapter tool with `{ action, params }` (workflow: space_create -> tab_open or quick_connect -> exec_command / tab_split / sftp_* -> space_finish).',
+                        'For commands taking longer than 55s (builds, training, servers), pass background=true to exec_command and monitor with wait_for_output or read_buffer.',
                         'Never call tab_adopt unless the user explicitly asked to share an open tab, and never call space_select or tab_select(focusWindow=true) unless the user asked to switch their visible Tabby window.',
                         'Call `{ action: "help", params: { action?: "<name>", category?: "space"|"profile"|"tab"|"terminal"|"sftp" } }` for full parameter schemas.',
                     ].join(' ')
                     : [
                         'tabby-space isolates AI terminal work into dedicated Agent Spaces separate from user spaces.',
                         'Workflow: call space_create -> tab_open or quick_connect -> exec_command / tab_split / sftp_* -> space_finish.',
+                        'For commands taking longer than 55s (builds, training, servers), pass background=true to exec_command and monitor with wait_for_output or read_buffer.',
                         'Never call tab_adopt unless the user explicitly asked to share an open tab, and never call space_select or tab_select(focusWindow=true) unless the user asked to switch their visible Tabby window.',
                         'Use command_status and command_abort to monitor or stop commands, session_reconnect for dropped SSH tabs, ssh_keyboard_interactive for MFA prompts, and space_hand_off / space_take_over for manual user steps.',
                     ].join(' ')
@@ -362,7 +373,7 @@ export class McpProtocolHandler {
                         : MCP_TOOL_DEFINITIONS,
                 }
             case 'tools/call':
-                return this.handleToolCall(params)
+                return this.handleToolCall(params, signal)
             case 'resources/list':
                 return { resources: [] }
             case 'prompts/list':
@@ -372,7 +383,7 @@ export class McpProtocolHandler {
         }
     }
 
-    private async handleToolCall (params: Record<string, unknown>): Promise<{
+    private async handleToolCall (params: Record<string, unknown>, signal?: AbortSignal): Promise<{
         content: Array<{ type: 'text', text: string }>
         structuredContent?: unknown
         isError?: boolean
@@ -388,8 +399,8 @@ export class McpProtocolHandler {
 
         try {
             const data = name === UNIFIED_ADAPTER_TOOL_NAME
-                ? await this.invokeAdapterTool(args)
-                : await this.invokeTool(name, args)
+                ? await this.invokeAdapterTool(args, signal)
+                : await this.invokeTool(name, args, signal)
             return {
                 content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
                 structuredContent: data,
@@ -409,7 +420,7 @@ export class McpProtocolHandler {
         }
     }
 
-    private async invokeAdapterTool (args: Record<string, unknown>): Promise<unknown> {
+    private async invokeAdapterTool (args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
         const action = reqString(args, 'action').trim()
         const forwarded = extractAdapterParams(args)
         if (action === 'help') {
@@ -419,7 +430,7 @@ export class McpProtocolHandler {
             throw new SpaceError('INVALID_PARAMS', `Nested '${UNIFIED_ADAPTER_TOOL_NAME}' action is not allowed`, { action })
         }
         try {
-            return await this.invokeTool(action, forwarded)
+            return await this.invokeTool(action, forwarded, signal)
         } catch (err) {
             if (err instanceof RpcProtocolError && err.rpcCode === -32602) {
                 throw new SpaceError(
@@ -432,23 +443,23 @@ export class McpProtocolHandler {
         }
     }
 
-    private async invokeTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+    private async invokeTool (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
         if (name.startsWith('space_') || name === 'profile_list' || name === 'quick_connect') {
-            return this.invokeSpaceOrProfileTool(name, args)
+            return this.invokeSpaceOrProfileTool(name, args, signal)
         }
         if (name.startsWith('tab_') || name.startsWith('pane_')) {
-            return this.invokeTabOrPaneTool(name, args)
+            return this.invokeTabOrPaneTool(name, args, signal)
         }
         if (name.startsWith('sftp_transfer_') || name === 'sftp_upload' || name === 'sftp_download') {
-            return this.invokeSftpTransferTool(name, args)
+            return this.invokeSftpTransferTool(name, args, signal)
         }
         if (name.startsWith('sftp_')) {
             return this.invokeSftpFileTool(name, args)
         }
-        return this.invokeTerminalTool(name, args)
+        return this.invokeTerminalTool(name, args, signal)
     }
 
-    private async invokeSpaceOrProfileTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+    private async invokeSpaceOrProfileTool (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
         switch (name) {
             case 'space_list':
                 return this.backend.listSpaces()
@@ -484,13 +495,14 @@ export class McpProtocolHandler {
                     query: reqString(args, 'query'),
                     label: optString(args, 'label'),
                     waitReadyMs: optNumber(args, 'waitReadyMs'),
+                    signal,
                 })
             default:
                 throw new RpcProtocolError(-32602, `Unknown tool: ${name}`, { tool: name })
         }
     }
 
-    private async invokeTabOrPaneTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+    private async invokeTabOrPaneTool (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
         switch (name) {
             case 'tab_list':
                 return this.backend.listTabs({
@@ -504,6 +516,7 @@ export class McpProtocolHandler {
                     profileName: optString(args, 'profileName'),
                     label: optString(args, 'label'),
                     waitReadyMs: optNumber(args, 'waitReadyMs'),
+                    signal,
                 })
             case 'tab_adopt':
                 return this.backend.adoptTab({
@@ -565,7 +578,7 @@ export class McpProtocolHandler {
         }
     }
 
-    private async invokeTerminalTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+    private async invokeTerminalTool (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
         switch (name) {
             case 'exec_command':
                 return this.backend.execCommand({
@@ -574,11 +587,13 @@ export class McpProtocolHandler {
                     command: reqString(args, 'command'),
                     mode: optEnum(args, 'mode', EXEC_MODES),
                     onTimeout: optEnum(args, 'onTimeout', TIMEOUT_ACTIONS),
+                    background: optBoolean(args, 'background'),
                     paneIndex: optNonNegInt(args, 'paneIndex'),
                     timeoutMs: optNumber(args, 'timeoutMs'),
                     idleMs: optNumber(args, 'idleMs'),
                     maxChars: optNumber(args, 'maxChars'),
                     rawOutput: optBoolean(args, 'rawOutput'),
+                    signal,
                 })
             case 'send_input':
                 return this.backend.sendInput({
@@ -608,6 +623,7 @@ export class McpProtocolHandler {
                     maxChars: optNumber(args, 'maxChars'),
                     rawOutput: optBoolean(args, 'rawOutput'),
                     paneIndex: optNonNegInt(args, 'paneIndex'),
+                    signal,
                 })
             case 'command_status':
                 return this.backend.getCommandStatus({
@@ -680,7 +696,7 @@ export class McpProtocolHandler {
         }
     }
 
-    private async invokeSftpTransferTool (name: string, args: Record<string, unknown>): Promise<unknown> {
+    private async invokeSftpTransferTool (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
         switch (name) {
             case 'sftp_upload':
                 return this.backend.sftpUpload({
@@ -691,6 +707,7 @@ export class McpProtocolHandler {
                     sync: optBoolean(args, 'sync'),
                     maxBytes: optNumber(args, 'maxBytes'),
                     paneIndex: optNonNegInt(args, 'paneIndex'),
+                    signal,
                 })
             case 'sftp_download':
                 return this.backend.sftpDownload({
@@ -701,6 +718,7 @@ export class McpProtocolHandler {
                     sync: optBoolean(args, 'sync'),
                     maxBytes: optNumber(args, 'maxBytes'),
                     paneIndex: optNonNegInt(args, 'paneIndex'),
+                    signal,
                 })
             case 'sftp_transfer_status':
                 return this.backend.sftpTransferStatus({ transferId: reqString(args, 'transferId') })

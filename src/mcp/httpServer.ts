@@ -218,7 +218,7 @@ export class McpHttpServer {
             this.writeJson(res, 200, {
                 ok: true,
                 name: 'tabby-space',
-                version: '0.3.4',
+                version: '0.3.5',
                 transport: 'streamable-http',
                 recommendedEndpoint: this.status.mcpUrl,
                 toolMode: this.protocol.getToolMode(),
@@ -308,13 +308,32 @@ export class McpHttpServer {
         }
 
         const effectiveToolMode = toolModeOverride ?? (sessionId ? this.streamableSessionToolModes.get(sessionId) : undefined)
-        const responses = []
-        const reqCtx = effectiveToolMode ? { toolMode: effectiveToolMode } : undefined
-        for (const msg of messages) {
-            const response = await this.protocol.handleRequest(msg, reqCtx)
-            if (response !== null) {
-                responses.push(response)
+        const abortController = new AbortController()
+        let responseStarted = false
+        const onResClose = (): void => {
+            if (!responseStarted && !res.writableFinished) {
+                abortController.abort()
             }
+        }
+        res.on('close', onResClose)
+        const responses = []
+        const reqCtx = {
+            ...(effectiveToolMode ? { toolMode: effectiveToolMode } : {}),
+            signal: abortController.signal,
+        }
+        try {
+            for (const msg of messages) {
+                const response = await this.protocol.handleRequest(msg, reqCtx)
+                if (response !== null) {
+                    responses.push(response)
+                }
+            }
+        } finally {
+            responseStarted = true
+            res.removeListener('close', onResClose)
+        }
+        if (res.writableEnded || res.destroyed) {
+            return
         }
         this.writeStreamablePostResponse(req, res, body, responses, sessionId)
     }
@@ -511,12 +530,31 @@ export class McpHttpServer {
 
         const messages = Array.isArray(body) ? body : [body]
         const toolModeOverride = parseToolModeQuery(url) ?? this.legacySseToolModes.get(sid)
-        const reqCtx = toolModeOverride ? { toolMode: toolModeOverride } : undefined
-        for (const msg of messages) {
-            const response = await this.protocol.handleRequest(msg, reqCtx)
-            if (response !== null && !client.res.writableEnded) {
-                client.res.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`)
+        const abortController = new AbortController()
+        let responseStarted = false
+        const onResClose = (): void => {
+            if (!responseStarted && !res.writableFinished) {
+                abortController.abort()
             }
+        }
+        res.on('close', onResClose)
+        const reqCtx = {
+            ...(toolModeOverride ? { toolMode: toolModeOverride } : {}),
+            signal: abortController.signal,
+        }
+        try {
+            for (const msg of messages) {
+                const response = await this.protocol.handleRequest(msg, reqCtx)
+                if (response !== null && !client.res.writableEnded) {
+                    client.res.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`)
+                }
+            }
+        } finally {
+            responseStarted = true
+            res.removeListener('close', onResClose)
+        }
+        if (res.writableEnded || res.destroyed) {
+            return
         }
         res.writeHead(202)
         res.end('Accepted')

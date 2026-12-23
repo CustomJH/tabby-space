@@ -44,14 +44,22 @@ export class ApprovalManager {
         summary: string
         detail: string
         mandatory?: boolean
+        signal?: AbortSignal
     }): Promise<ApprovalDecision> {
         if (params.effectiveMode === 'auto') {
             return 'allow'
         }
+        if (params.signal?.aborted) {
+            throw new SpaceError(
+                'APPROVAL_DENIED',
+                `MCP client disconnected before approval for ${params.tool} in space '${params.spaceName}'`,
+                { spaceId: params.spaceId, tool: params.tool },
+            )
+        }
 
         const safeTimeoutSec = Number.isFinite(params.timeoutSec)
             ? Math.min(86_400, Math.max(5, Math.floor(params.timeoutSec)))
-            : 120
+            : 50
         const timeoutMs = safeTimeoutSec * 1000
         const now = Date.now()
         const id = `appr-${++this.seq}-${now.toString(36)}`
@@ -69,7 +77,21 @@ export class ApprovalManager {
         }
 
         return new Promise<ApprovalDecision>((resolve, reject) => {
+            const onAbort = (): void => {
+                if (!this.pending.has(id)) {
+                    return
+                }
+                clearTimeout(timer)
+                this.pending.delete(id)
+                this.emit()
+                reject(new SpaceError(
+                    'APPROVAL_DENIED',
+                    `MCP client disconnected before approval for ${params.tool} in space '${params.spaceName}'`,
+                    { approvalId: id, spaceId: params.spaceId, tool: params.tool },
+                ))
+            }
             const timer = setTimeout(() => {
+                params.signal?.removeEventListener('abort', onAbort)
                 if (!this.pending.has(id)) {
                     return
                 }
@@ -87,7 +109,19 @@ export class ApprovalManager {
                 timer.unref()
             }
 
-            this.pending.set(id, { info, resolve, reject, timer })
+            params.signal?.addEventListener('abort', onAbort, { once: true })
+            this.pending.set(id, {
+                info,
+                resolve: (decision) => {
+                    params.signal?.removeEventListener('abort', onAbort)
+                    resolve(decision)
+                },
+                reject: (err) => {
+                    params.signal?.removeEventListener('abort', onAbort)
+                    reject(err)
+                },
+                timer,
+            })
             this.emit()
         })
     }

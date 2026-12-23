@@ -554,3 +554,45 @@ test('openLocalUploadFileNoFollow reads regular files, rejects symlinks on POSIX
         fs.rmSync(tmpDir, { recursive: true, force: true })
     }
 })
+
+test('SftpTransferManager soft-detaches sync upload after syncWaitMs while transfer keeps running in background', async (t) => {
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tabby-space-sftp-detach-'))
+    t.after(async () => {
+        await fs.promises.rm(tmpDir, { recursive: true, force: true })
+    })
+
+    const localSrc = path.join(tmpDir, 'slow.bin')
+    await fs.promises.writeFile(localSrc, Buffer.alloc(64, 0x61))
+
+    let finishUpload!: () => void
+    const slowSftp = new FakeSftpClient()
+    const origUpload = slowSftp.upload.bind(slowSftp)
+    slowSftp.upload = async (remotePath, transfer) => {
+        await new Promise<void>((resolve) => {
+            finishUpload = resolve
+        })
+        await origUpload(remotePath, transfer)
+    }
+
+    const manager = new SftpTransferManager()
+    t.after(() => manager.dispose())
+
+    const started = Date.now()
+    const rec = await manager.startUpload({
+        spaceId: 'agent-1',
+        tabId: 'tab-1',
+        label: 't1',
+        localPath: localSrc,
+        remotePath: '/slow.bin',
+        sync: true,
+        syncWaitMs: 60,
+        acquireSftp: async () => slowSftp,
+    })
+    assert.ok(Date.now() - started < 500)
+    assert.equal(rec.state, 'running')
+
+    finishUpload()
+    await new Promise(r => setTimeout(r, 40))
+    const done = manager.getTransfer(rec.transferId)
+    assert.equal(done?.state, 'completed')
+})

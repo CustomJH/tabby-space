@@ -299,7 +299,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     // ── Terminal Control & Session Lifecycle (9) ─────────────────────────────
     {
         name: 'exec_command',
-        description: 'Execute a command inside an Agent Space terminal tab/pane and wait for completion. Supports POSIX sentinel (default), powershell, cmd, and raw modes, plus optional Ctrl+C abort on timeout.',
+        description: 'Execute a command inside an Agent Space terminal tab/pane. Supports POSIX sentinel (default), powershell, cmd, and raw modes, background launch for long jobs, soft-detach capped at 55000ms (safely under 60s MCP client timeouts), and optional Ctrl+C abort on timeout.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -308,8 +308,9 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
                 command: { type: 'string', description: 'Shell command to execute.' },
                 mode: { type: 'string', enum: ['sentinel', 'raw', 'powershell', 'cmd'], description: 'Execution/completion detection mode (default sentinel).' },
                 onTimeout: { type: 'string', enum: ['keep', 'abort'], description: 'When timeout elapses, keep running (default) or send Ctrl+C ("abort").' },
+                background: { type: 'boolean', description: 'Launch the command detached in the background and return immediately with pid/stillRunning (recommended for jobs > 55s).' },
                 paneIndex: PANE_INDEX_PROP,
-                timeoutMs: { type: 'number', description: 'Hard timeout in ms (default 30000).' },
+                timeoutMs: { type: 'number', description: 'Hard wait timeout in ms (default 30000, max 55000 per MCP call).' },
                 idleMs: { type: 'number', description: 'Idle wait in ms for raw mode (default 1200).' },
                 maxChars: { type: 'number', description: 'Max returned characters (default 32000).' },
                 rawOutput: { type: 'boolean', description: 'Keep raw ANSI escape codes (default false).' },
@@ -361,7 +362,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
                 spaceId: { type: 'string', description: 'Agent space ID.' },
                 tab: { type: 'string', description: 'Tab label (e.g. t1) or tabId.' },
                 pattern: { type: 'string', description: 'Optional JavaScript regex pattern to match.' },
-                timeoutMs: { type: 'number', description: 'Hard timeout in ms (default 10000).' },
+                timeoutMs: { type: 'number', description: 'Hard timeout in ms (default 10000, max 55000).' },
                 idleMs: { type: 'number', description: 'Idle completion window in ms when pattern is omitted (default 800).' },
                 maxChars: { type: 'number', description: 'Max returned characters (default 32000).' },
                 rawOutput: { type: 'boolean', description: 'Keep raw ANSI escape codes (default false).' },
@@ -667,7 +668,7 @@ export const MCP_ADAPTER_TOOL_DEFINITION: McpToolDefinition = {
         'Spaces: space_list(), space_create({name|spaceId,color?,approvalMode?}), space_select({spaceId}), space_hand_off({spaceId,reason}), space_take_over({spaceId}), space_finish({spaceId,keep?}).',
         'Profiles: profile_list({query?,type?}), quick_connect({spaceId,query,label?,waitReadyMs?}).',
         'Tabs/Panes: tab_list({spaceId?,includeUserSpaces?}), tab_open({spaceId,profileId?,profileName?,label?,waitReadyMs?}), tab_adopt({spaceId,tabId,label?}), tab_release({spaceId,tab}), tab_close({spaceId,tab}), tab_select({spaceId,tab,focusWindow?}), tab_duplicate({spaceId,tab,label?,waitReadyMs?}), tab_rename({spaceId,tab,title?,label?}), tab_split({spaceId,tab,direction?,paneIndex?,waitReadyMs?}), pane_list({spaceId,tab}), pane_focus({spaceId,tab,paneIndex}).',
-        'Terminal/Sessions: exec_command({spaceId,tab,command,mode?,onTimeout?,paneIndex?,timeoutMs?,idleMs?,maxChars?,rawOutput?}), send_input({spaceId,tab,text?,pressEnter?,signal?,paneIndex?}), read_buffer({spaceId,tab,tail?,offset?,limit?,paneIndex?}), wait_for_output({spaceId,tab,pattern?,timeoutMs?,idleMs?,maxChars?,rawOutput?,paneIndex?}), command_status({spaceId,tab?,paneIndex?}), command_abort({spaceId,tab,paneIndex?}), session_reconnect({spaceId,tab,paneIndex?,waitReadyMs?}), ssh_keyboard_interactive({spaceId,tab,responses?,reject?,paneIndex?}), session_environment({spaceId,tab,paneIndex?}).',
+        'Terminal/Sessions: exec_command({spaceId,tab,command,background?,mode?,onTimeout?,paneIndex?,timeoutMs?,idleMs?,maxChars?,rawOutput?}), send_input({spaceId,tab,text?,pressEnter?,signal?,paneIndex?}), read_buffer({spaceId,tab,tail?,offset?,limit?,paneIndex?}), wait_for_output({spaceId,tab,pattern?,timeoutMs?,idleMs?,maxChars?,rawOutput?,paneIndex?}), command_status({spaceId,tab?,paneIndex?}), command_abort({spaceId,tab,paneIndex?}), session_reconnect({spaceId,tab,paneIndex?,waitReadyMs?}), ssh_keyboard_interactive({spaceId,tab,responses?,reject?,paneIndex?}), session_environment({spaceId,tab,paneIndex?}).',
         'SFTP/Transfers: sftp_list({spaceId,tab,path,paneIndex?}), sftp_stat({spaceId,tab,path,paneIndex?}), sftp_read({spaceId,tab,path,encoding?,maxBytes?,paneIndex?}), sftp_write({spaceId,tab,path,content,encoding?,paneIndex?}), sftp_mkdir({spaceId,tab,path,recursive?,paneIndex?}), sftp_delete({spaceId,tab,path,recursive?,paneIndex?}), sftp_rename({spaceId,tab,sourcePath,destPath,paneIndex?}), sftp_chmod({spaceId,tab,path,mode,paneIndex?}), sftp_upload({spaceId,tab,localPath,remotePath,sync?,maxBytes?,paneIndex?}), sftp_download({spaceId,tab,remotePath,localPath,sync?,maxBytes?,paneIndex?}), sftp_transfer_status({transferId}), sftp_transfer_list({spaceId?,status?}), sftp_transfer_cancel({transferId}).',
     ].join('\n'),
     inputSchema: {

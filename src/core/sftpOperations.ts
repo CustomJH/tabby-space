@@ -3,6 +3,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import {
+    MAX_MCP_SAFE_WAIT_MS,
     SftpTransferDirection,
     SftpTransferRecord,
     SftpTransferState,
@@ -54,7 +55,9 @@ export interface StartUploadOptions {
     localPath: string
     remotePath: string
     sync: boolean
+    syncWaitMs?: number
     maxBytes?: number
+    signal?: AbortSignal
     acquireSftp: (forceFresh: boolean) => Promise<SftpClientLike>
 }
 
@@ -65,7 +68,9 @@ export interface StartDownloadOptions {
     remotePath: string
     localPath: string
     sync: boolean
+    syncWaitMs?: number
     maxBytes?: number
+    signal?: AbortSignal
     acquireSftp: (forceFresh: boolean) => Promise<SftpClientLike>
 }
 
@@ -751,13 +756,7 @@ export class SftpTransferManager {
 
         const work = this.executeUpload(internal, options.acquireSftp, maxBytes)
         if (options.sync) {
-            await work
-            if (internal.record.state === 'failed') {
-                throw new SpaceError('SFTP_FAILED', internal.record.error ?? 'SFTP upload failed', {
-                    transferId: internal.record.transferId,
-                })
-            }
-            return { ...internal.record }
+            return this.awaitTransferOrDetach(internal, work, 'SFTP upload failed', options.syncWaitMs, options.signal)
         }
         void work.catch(() => {})
         return { ...internal.record }
@@ -796,15 +795,47 @@ export class SftpTransferManager {
 
         const work = this.executeDownload(internal, options.acquireSftp, maxBytes)
         if (options.sync) {
-            await work
-            if (internal.record.state === 'failed') {
-                throw new SpaceError('SFTP_FAILED', internal.record.error ?? 'SFTP download failed', {
-                    transferId: internal.record.transferId,
-                })
-            }
-            return { ...internal.record }
+            return this.awaitTransferOrDetach(internal, work, 'SFTP download failed', options.syncWaitMs, options.signal)
         }
         void work.catch(() => {})
+        return { ...internal.record }
+    }
+
+    private async awaitTransferOrDetach (
+        internal: InternalTransfer,
+        work: Promise<void>,
+        fallbackError: string,
+        syncWaitMs?: number,
+        signal?: AbortSignal,
+    ): Promise<SftpTransferRecord> {
+        const rawWait = Number.isFinite(syncWaitMs) ? Math.floor(syncWaitMs!) : MAX_MCP_SAFE_WAIT_MS
+        const waitMs = Math.min(MAX_MCP_SAFE_WAIT_MS, Math.max(50, rawWait))
+        void work.catch(() => {})
+        const outcome = await new Promise<'done' | 'detached'>((resolve) => {
+            if (signal?.aborted) {
+                resolve('detached')
+                return
+            }
+            let settled = false
+            const done = (value: 'done' | 'detached'): void => {
+                if (settled) {
+                    return
+                }
+                settled = true
+                clearTimeout(timer)
+                signal?.removeEventListener('abort', onAbort)
+                resolve(value)
+            }
+            const onAbort = (): void => done('detached')
+            const timer = setTimeout(() => done('detached'), waitMs)
+            signal?.addEventListener('abort', onAbort, { once: true })
+            work.then(() => done('done'), () => done('done'))
+        })
+        if (outcome === 'done' && internal.record.state === 'failed') {
+            throw new SpaceError('SFTP_FAILED', internal.record.error ?? fallbackError, {
+                transferId: internal.record.transferId,
+            })
+        }
         return { ...internal.record }
     }
 

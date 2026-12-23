@@ -1024,6 +1024,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         query: string
         label?: string
         waitReadyMs?: number
+        signal?: AbortSignal
     }): Promise<{ tab: TabSnapshot }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const query = params.query.trim()
@@ -1049,7 +1050,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             matchedSaved
                 ? `Target: ${query} (${profile.type})\nMatched saved profile: ${matchedSaved.name || matchedSaved.id}`
                 : `Target: ${query} (${profile.type})\nUnregistered remote connection requires explicit approval.`,
-            { forceApproval },
+            { forceApproval, signal: params.signal },
         )
         this.spaceManager.assertAgentControl(space.id)
 
@@ -1092,11 +1093,12 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         profileName?: string
         label?: string
         waitReadyMs?: number
+        signal?: AbortSignal
     }): Promise<{ tab: TabSnapshot }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const profile = await this.resolveProfile(params.profileId, params.profileName)
 
-        await this.ensureApproved(space, null, 'tab_open', `Open tab (${profile.name})`, `Profile: ${profile.name} (${profile.type})`)
+        await this.ensureApproved(space, null, 'tab_open', `Open tab (${profile.name})`, `Profile: ${profile.name} (${profile.type})`, { signal: params.signal })
         this.spaceManager.assertAgentControl(space.id)
 
         return this.openTabIntoAgentSpace({
@@ -1587,11 +1589,13 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         command: string
         mode?: ExecMode
         onTimeout?: ExecTimeoutAction
+        background?: boolean
         paneIndex?: number
         timeoutMs?: number
         idleMs?: number
         maxChars?: number
         rawOutput?: boolean
+        signal?: AbortSignal
     }): Promise<ExecCommandResult> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
@@ -1599,7 +1603,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         this.assertTerminalSessionOpen(resolved.term, record.tabId, record.label)
 
         const preview = params.command.length > 72 ? `${params.command.slice(0, 72)}...` : params.command
-        await this.ensureApproved(space, record.label, 'exec_command', `Run command in ${record.label}`, params.command)
+        await this.ensureApproved(space, record.label, 'exec_command', `Run command in ${record.label}`, params.command, { signal: params.signal })
 
         // Re-check ownership and tab liveness in case the user took control or closed the tab during approval.
         this.spaceManager.assertAgentControl(space.id)
@@ -1626,15 +1630,17 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                     command: params.command,
                     mode: params.mode,
                     onTimeout: params.onTimeout,
+                    background: params.background,
                     timeoutMs: params.timeoutMs,
                     idleMs: params.idleMs,
                     maxChars: params.maxChars,
                     rawOutput: params.rawOutput,
+                    signal: params.signal,
                 })
             },
             res => ({
-                status: res.timedOut ? 'timeout' : (res.exitCode !== null && res.exitCode !== 0 ? 'error' : 'ok'),
-                errorCode: res.timedOut ? 'EXEC_TIMEOUT' : (res.exitCode !== null && res.exitCode !== 0 ? 'NON_ZERO_EXIT' : null),
+                status: res.background ? 'ok' : (res.timedOut ? 'timeout' : (res.exitCode !== null && res.exitCode !== 0 ? 'error' : 'ok')),
+                errorCode: res.background ? null : (res.timedOut ? 'EXEC_TIMEOUT' : (res.exitCode !== null && res.exitCode !== 0 ? 'NON_ZERO_EXIT' : null)),
                 exitCode: res.exitCode,
                 outputPreview: sanitizeActivityPreview(res.output, 1200),
             }),
@@ -2480,6 +2486,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         sync?: boolean
         maxBytes?: number
         paneIndex?: number
+        signal?: AbortSignal
     }): Promise<{ transfer: SftpTransferRecord }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
@@ -2496,7 +2503,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             'sftp_upload',
             `SFTP upload ${remotePath}`,
             `Local: ${localPath}\nRemote: ${remotePath}${forceApproval ? '\nSensitive local or remote path requires explicit approval.' : ''}`,
-            { forceApproval },
+            { forceApproval, signal: params.signal },
         )
         this.spaceManager.assertAgentControl(space.id)
         const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
@@ -2525,6 +2532,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                         remotePath,
                         sync: params.sync ?? true,
                         maxBytes: params.maxBytes,
+                        signal: params.signal,
                         acquireSftp,
                     })
                     return { transfer }
@@ -2547,6 +2555,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         sync?: boolean
         maxBytes?: number
         paneIndex?: number
+        signal?: AbortSignal
     }): Promise<{ transfer: SftpTransferRecord }> {
         const space = this.spaceManager.assertAgentControl(params.spaceId)
         const record = this.spaceManager.resolveTabInSpace(space.id, params.tab)
@@ -2563,7 +2572,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
             'sftp_download',
             `SFTP download ${remotePath}`,
             `Remote: ${remotePath}\nLocal: ${localPath}${forceApproval ? '\nSensitive local or remote path requires explicit approval.' : ''}`,
-            { forceApproval },
+            { forceApproval, signal: params.signal },
         )
         this.spaceManager.assertAgentControl(space.id)
         const liveRecord = this.spaceManager.resolveTabInSpace(space.id, params.tab)
@@ -2592,6 +2601,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                         localPath,
                         sync: params.sync ?? true,
                         maxBytes: params.maxBytes,
+                        signal: params.signal,
                         acquireSftp,
                     })
                     return { transfer }
@@ -3362,7 +3372,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         tool: string,
         summary: string,
         detail: string,
-        options?: { forceApproval?: boolean },
+        options?: { forceApproval?: boolean, signal?: AbortSignal },
     ): Promise<void> {
         const effectiveMode: ApprovalMode = options?.forceApproval
             ? 'approve'
@@ -3374,7 +3384,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
         try {
             decision = await this.approvalManager.requestApproval({
                 effectiveMode,
-                timeoutSec: this.getConfig().approvalTimeoutSec,
+                timeoutSec: Math.min(50, this.getConfig().approvalTimeoutSec),
                 spaceId: space.id,
                 spaceName: space.name,
                 tabLabel,
@@ -3382,6 +3392,7 @@ export class TabbySpaceBridge implements McpToolBackend, OnDestroy {
                 summary,
                 detail,
                 mandatory: Boolean(options?.forceApproval),
+                signal: options?.signal,
             })
         } catch (err) {
             const errCode = err instanceof SpaceError ? err.code : 'INTERNAL_ERROR'

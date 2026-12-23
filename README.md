@@ -36,6 +36,7 @@ AI agents run shell, SSH, and SFTP operations inside dedicated `Agent Spaces` wi
 - While an `Agent Space` is under AI control, stray keyboard input, paste, hotkeys, and tab-close controls are locked so accidental typing does not corrupt running commands. Click `Take control` (`직접 제어`) to unlock full user control immediately.
 - When the agent needs human intervention (such as SSH 2FA or `sudo` passwords), it calls `space_hand_off`, waits for confirmation, and resumes with `space_take_over`.
 - The bottom-right **Manipulation HUD** displays the active command (`$ terraform plan -out=tfplan`), inline keycap signals (`Ctrl+C`, `Enter`), elapsed timing, and SFTP upload/download progress.
+- Long-running commands support `background: true` (returns immediately with `pid`), and blocking MCP waits cap at `55s` with soft-detach and automatic lock release on client disconnect so 60s MCP client timeouts do not trigger false failures or `EXEC_BUSY` locks.
 
 ### Activity Timeline and 7-Day Local Audit Log
 
@@ -164,7 +165,7 @@ By default, `tools/list` exposes a single `tabby_space` adapter (`{ "action": "<
 | Space control (6) | `space_list`, `space_create`, `space_select`, `space_hand_off`, `space_take_over`, `space_finish` |
 | Profiles and quick connect (2) | `profile_list`, `quick_connect` |
 | Tabs and split panes (11) | `tab_list`, `tab_open`, `tab_adopt`, `tab_release`, `tab_close`, `tab_select`, `tab_duplicate`, `tab_rename`, `tab_split`, `pane_list`, `pane_focus` |
-| Terminal control and sessions (9) | `exec_command` (`sentinel`/`powershell`/`cmd`/`raw`, `onTimeout`), `send_input`, `read_buffer`, `wait_for_output`, `command_status`, `command_abort`, `session_reconnect`, `ssh_keyboard_interactive`, `session_environment` |
+| Terminal control and sessions (9) | `exec_command` (`sentinel`/`powershell`/`cmd`/`raw`, `background`, `onTimeout`, 55s soft-detach), `send_input`, `read_buffer`, `wait_for_output`, `command_status`, `command_abort`, `session_reconnect`, `ssh_keyboard_interactive`, `session_environment` |
 | SFTP and file transfers (13) | `sftp_list`, `sftp_stat`, `sftp_read`, `sftp_write`, `sftp_mkdir`, `sftp_delete`, `sftp_rename`, `sftp_chmod`, `sftp_upload`, `sftp_download`, `sftp_transfer_status`, `sftp_transfer_list`, `sftp_transfer_cancel` |
 
 ---
@@ -172,7 +173,7 @@ By default, `tools/list` exposes a single `tabby_space` adapter (`{ "action": "<
 ## Development, Media Generation, and Verification
 
 ```bash
-npm run check                        # tsc --noEmit + 76 unit tests + production webpack bundle
+npm run check                        # tsc --noEmit + 81 unit tests + production webpack bundle
 npm run audit:layout                 # headless KO/EN layout audit across 58 checks
 npm run audit:layout -- --screenshots # save rendered UI screenshots under dist/.audit/shots
 npm run verify:design                # Forseti v10 (edge/layout/preference/motion), freyja-gate, slop, freyja-demo, asgard-arch
@@ -216,6 +217,7 @@ Tabby 터미널에 사용자 다중 스페이스, AI 작업 타임라인, 내장
 - AI 제어 중에는 터미널 키보드 입력, 붙여넣기, 단축키, 탭 닫기가 잠겨 오입력을 방지합니다. 사용자가 `직접 제어`를 누르면 즉시 제어권이 돌아옵니다.
 - 2FA나 `sudo` 비밀번호처럼 사람 개입이 필요한 단계에서는 `space_hand_off`로 사용자에게 넘긴 뒤 완료 후 `space_take_over`로 이어받습니다.
 - 우측 하단 **조작 HUD**에는 지금 실행 중인 명령(`$ terraform plan -out=tfplan`), 전송한 키캡(`Ctrl+C`, `Enter`), 경과 시간, SFTP 업로드·다운로드 진행률이 표시됩니다.
+- 장기 실행 명령은 `background: true`로 즉시 PID와 함께 반환하며, 동기 대기 시간은 최대 `55초`에서 안전 분리되고 클라이언트 연결 종료 시 탭 잠금을 즉시 해제해 60초 MCP 타임아웃 오판과 연쇄 `EXEC_BUSY`를 막습니다.
 
 #### 3. 활동 타임라인 드로어 및 7일 로컬 감사 로그
 

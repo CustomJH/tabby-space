@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { CommandRunner, paginateLines, stripAnsi, TerminalIoChannel } from '../src/core/commandRunner'
+import { spawn } from 'node:child_process'
+import { CommandRunner, clampExecTimeoutMs, clampWaitTimeoutMs, paginateLines, stripAnsi, TerminalIoChannel } from '../src/core/commandRunner'
 import { SpaceError } from '../src/types'
 
 function createFakeChannel (tabId: string, onInput: (data: string, emit: (chunk: string) => void) => void): TerminalIoChannel {
@@ -223,4 +224,136 @@ test('CommandRunner sends Ctrl+C on timeout when onTimeout=abort, tracks active 
     runner.cancelPane('tab-split', 1, 'Session reconnecting')
     await p1
     assert.equal(runner.isRunning('tab-split'), false)
+})
+
+test('CommandRunner caps MCP wait timeouts at 55s, adds soft-detach hint, and releases locks on AbortSignal without Ctrl+C', async () => {
+    assert.equal(clampExecTimeoutMs(3_600_000), 55_000)
+    assert.equal(clampExecTimeoutMs(100), 500)
+    assert.equal(clampWaitTimeoutMs(300_000), 55_000)
+    assert.equal(clampWaitTimeoutMs(10), 200)
+
+    const runner = new CommandRunner()
+    const sentInputs: string[] = []
+    const softChannel = createFakeChannel('tab-soft', (data) => {
+        sentInputs.push(data)
+    })
+
+    const soft = await runner.execCommand(softChannel, { command: 'sleep 100', timeoutMs: 500, onTimeout: 'keep' })
+    assert.equal(soft.timedOut, true)
+    assert.equal(soft.abortedOnTimeout, false)
+    assert.equal(soft.stillRunning, true)
+    assert.match(soft.hint ?? '', /background=true/)
+    assert.equal(sentInputs.includes('\x03'), false)
+
+    const ac = new AbortController()
+    const abortChannel = createFakeChannel('tab-disconnect', (data) => {
+        sentInputs.push(data)
+    })
+    const pending = runner.execCommand(abortChannel, {
+        command: 'long_job',
+        timeoutMs: 30_000,
+        signal: ac.signal,
+    })
+    assert.equal(runner.isRunning('tab-disconnect'), true)
+    ac.abort()
+    const detached = await pending
+    assert.equal(detached.timedOut, false)
+    assert.equal(detached.abortedOnTimeout, false)
+    assert.equal(runner.isRunning('tab-disconnect'), false)
+    assert.equal(sentInputs.includes('\x03'), false)
+
+    // Subsequent call on the same tab must succeed immediately instead of throwing EXEC_BUSY.
+    const nextChannel = createFakeChannel('tab-disconnect', (data, emit) => {
+        const beginMatch = /'(__TS_B_[0-9a-f]+__)'/.exec(data)
+        const endMatch = /'(__TS_E_[0-9a-f]+:)'/.exec(data)
+        assert.ok(beginMatch && endMatch)
+        setTimeout(() => {
+            emit(`\r\n${beginMatch[1]}\r\nok\r\n${endMatch[1]}0__\r\n`)
+        }, 5)
+    })
+    const followUp = await runner.execCommand(nextChannel, { command: 'echo ok', timeoutMs: 2_000 })
+    assert.equal(followUp.exitCode, 0)
+    assert.equal(followUp.output, 'ok')
+})
+
+test('CommandRunner background mode supports sentinel (real /bin/sh), powershell, cmd, and raw', async () => {
+    const runner = new CommandRunner()
+
+    if (process.platform !== 'win32') {
+        const sh = spawn('/bin/sh', [], { stdio: ['pipe', 'pipe', 'pipe'] })
+        const listeners = new Set<(chunk: string) => void>()
+        sh.stdout.setEncoding('utf8')
+        sh.stdout.on('data', (chunk: string) => {
+            for (const fn of listeners) {
+                fn(chunk)
+            }
+        })
+        const channel: TerminalIoChannel = {
+            tabId: 'tab-bg-sh',
+            sendInput: (data: string) => {
+                sh.stdin.write(`${data}\n`)
+            },
+            subscribeOutput: (cb) => {
+                listeners.add(cb)
+                return () => listeners.delete(cb)
+            },
+        }
+        try {
+            const started = Date.now()
+            const res = await runner.execCommand(channel, {
+                command: 'sleep 5',
+                mode: 'sentinel',
+                background: true,
+                timeoutMs: 3_600_000,
+            })
+            const elapsed = Date.now() - started
+            assert.equal(res.background, true)
+            assert.equal(res.stillRunning, true)
+            assert.equal(res.exitCode, 0)
+            assert.equal(res.timedOut, false)
+            assert.ok(typeof res.pid === 'number' && res.pid > 0, `expected pid > 0, got ${res.pid}`)
+            assert.ok(elapsed < 2_000, `expected fast return, took ${elapsed}ms`)
+            try {
+                process.kill(res.pid!, 'SIGTERM')
+            } catch {
+                // Already exited.
+            }
+        } finally {
+            sh.kill('SIGKILL')
+        }
+    }
+
+    const psChannel = createFakeChannel('tab-bg-ps', (data, emit) => {
+        const beginMatch = /'(__TS_B_[0-9a-f]+__)'/.exec(data)
+        const endMatch = /'(__TS_E_[0-9a-f]+:)'/.exec(data)
+        assert.ok(beginMatch && endMatch)
+        assert.match(data, /Start-Job/)
+        setTimeout(() => {
+            emit(`\r\n${beginMatch[1]}\r\n${endMatch[1]}0:7__\r\n`)
+        }, 5)
+    })
+    const psBg = await runner.execCommand(psChannel, { command: 'Start-Sleep 5', mode: 'powershell', background: true })
+    assert.equal(psBg.background, true)
+    assert.equal(psBg.pid, 7)
+
+    const cmdChannel = createFakeChannel('tab-bg-cmd', (data, emit) => {
+        const beginMatch = /echo (__TS_B_[0-9a-f]+__)/.exec(data)
+        const endMatch = /call echo (__TS_E_[0-9a-f]+:)\^%ERRORLEVEL\^%__/.exec(data)
+        assert.ok(beginMatch && endMatch)
+        assert.match(data, /start "" \/b cmd \/c/)
+        setTimeout(() => {
+            emit(`\r\n${beginMatch[1]}\r\n${endMatch[1]}0__\r\n`)
+        }, 5)
+    })
+    const cmdBg = await runner.execCommand(cmdChannel, { command: 'timeout 5', mode: 'cmd', background: true })
+    assert.equal(cmdBg.background, true)
+    assert.equal(cmdBg.exitCode, 0)
+
+    const rawSent: string[] = []
+    const rawChannel = createFakeChannel('tab-bg-raw', (data) => rawSent.push(data))
+    const rawBg = await runner.execCommand(rawChannel, { command: 'sleep 5 &', mode: 'raw', background: true })
+    assert.equal(rawBg.background, true)
+    assert.equal(rawBg.stillRunning, true)
+    assert.equal(rawBg.pid, null)
+    assert.equal(rawSent[0], 'sleep 5 &\r')
 })

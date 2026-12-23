@@ -483,7 +483,7 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     const health = await healthRes.json() as { ok: boolean, name: string, version: string, transport: string, recommendedEndpoint: string, toolMode: string }
     assert.equal(health.ok, true)
     assert.equal(health.name, 'tabby-space')
-    assert.equal(health.version, '0.3.4')
+    assert.equal(health.version, '0.3.5')
     assert.equal(health.transport, 'streamable-http')
     assert.equal(health.recommendedEndpoint, `${baseUrl}/space`)
     assert.equal(health.toolMode, 'adapter')
@@ -531,7 +531,7 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     assert.ok(sessionId)
     const initJson = await initRes.json() as { result: { serverInfo: { name: string, version: string } } }
     assert.equal(initJson.result.serverInfo.name, 'tabby-space')
-    assert.equal(initJson.result.serverInfo.version, '0.3.4')
+    assert.equal(initJson.result.serverInfo.version, '0.3.5')
 
     const notifyRes = await rpcPost(`${baseUrl}/space`, {
         jsonrpc: '2.0',
@@ -998,4 +998,139 @@ test('McpHttpServer caps GET /space SSE sessions at 256 and preserves recently a
         })
     }
     assert.ok(server.getStatus().activeSessions <= 256, `activeSessions=${server.getStatus().activeSessions}`)
+})
+
+test('McpHttpServer aborts request signal on premature client disconnect and forwards exec_command background', async (t) => {
+    const base = createMockBackend()
+    let seenBg: boolean | undefined
+    let normalSignalAbortedDuringExec: boolean | undefined
+    let disconnectObserved = false
+    let markStarted!: () => void
+    const startedPromise = new Promise<void>((resolve) => {
+        markStarted = resolve
+    })
+    let markAborted!: () => void
+    const abortedPromise = new Promise<void>((resolve) => {
+        markAborted = resolve
+    })
+
+    const backend: McpToolBackend = {
+        ...base,
+        listSpaces: base.listSpaces.bind(base),
+        createOrOpenAgentSpace: base.createOrOpenAgentSpace.bind(base),
+        selectSpace: base.selectSpace.bind(base),
+        handOffSpace: base.handOffSpace.bind(base),
+        takeOverSpace: base.takeOverSpace.bind(base),
+        finishSpace: base.finishSpace.bind(base),
+        listProfiles: base.listProfiles.bind(base),
+        quickConnect: base.quickConnect.bind(base),
+        listTabs: base.listTabs.bind(base),
+        openTab: base.openTab.bind(base),
+        adoptTab: base.adoptTab.bind(base),
+        releaseTab: base.releaseTab.bind(base),
+        closeTab: base.closeTab.bind(base),
+        selectTab: base.selectTab.bind(base),
+        duplicateTab: base.duplicateTab.bind(base),
+        renameTab: base.renameTab.bind(base),
+        splitTab: base.splitTab.bind(base),
+        listPanes: base.listPanes.bind(base),
+        focusPane: base.focusPane.bind(base),
+        sendInput: base.sendInput.bind(base),
+        readBuffer: base.readBuffer.bind(base),
+        waitForOutput: base.waitForOutput.bind(base),
+        getCommandStatus: base.getCommandStatus.bind(base),
+        abortCommand: base.abortCommand.bind(base),
+        reconnectSession: base.reconnectSession.bind(base),
+        submitKeyboardInteractive: base.submitKeyboardInteractive.bind(base),
+        getSessionEnvironment: base.getSessionEnvironment.bind(base),
+        sftpList: base.sftpList.bind(base),
+        sftpStat: base.sftpStat.bind(base),
+        sftpRead: base.sftpRead.bind(base),
+        sftpWrite: base.sftpWrite.bind(base),
+        sftpMkdir: base.sftpMkdir.bind(base),
+        sftpDelete: base.sftpDelete.bind(base),
+        sftpRename: base.sftpRename.bind(base),
+        sftpChmod: base.sftpChmod.bind(base),
+        sftpUpload: base.sftpUpload.bind(base),
+        sftpDownload: base.sftpDownload.bind(base),
+        sftpTransferStatus: base.sftpTransferStatus.bind(base),
+        sftpTransferList: base.sftpTransferList.bind(base),
+        sftpTransferCancel: base.sftpTransferCancel.bind(base),
+        execCommand: async (params: {
+            spaceId: string
+            tab: string
+            command: string
+            background?: boolean
+            signal?: AbortSignal
+        }) => {
+            if (params.command === 'hang-until-disconnect') {
+                markStarted()
+                await new Promise<void>((resolve) => {
+                    if (params.signal?.aborted) {
+                        disconnectObserved = true
+                        markAborted()
+                        resolve()
+                        return
+                    }
+                    const timer = setTimeout(resolve, 2_000)
+                    params.signal?.addEventListener('abort', () => {
+                        clearTimeout(timer)
+                        disconnectObserved = true
+                        markAborted()
+                        resolve()
+                    }, { once: true })
+                })
+                return { output: '', exitCode: null, timedOut: false, truncated: false, durationMs: 1, mode: 'sentinel' }
+            }
+            seenBg = params.background
+            await new Promise(r => setTimeout(r, 20))
+            normalSignalAbortedDuringExec = params.signal?.aborted
+            return { output: 'bg-ok', exitCode: 0, timedOut: false, truncated: false, durationMs: 2, mode: 'sentinel', background: true, pid: 1234, stillRunning: true }
+        },
+    }
+
+    const protocol = new McpProtocolHandler(backend)
+    const server = new McpHttpServer(protocol, { port: 0, enableLegacySse: false })
+    const status = await server.start()
+    t.after(async () => {
+        await server.stop()
+    })
+
+    // 1) Normal POST keeps signal alive across readJsonBody() and forwards background=true.
+    const normalRes = await fetch(`http://127.0.0.1:${status.port}/space`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'tabby_space', arguments: { action: 'exec_command', params: { spaceId: 'agent-1', tab: 't1', command: 'sleep 5', background: true } } },
+        }),
+    })
+    assert.equal(normalRes.status, 200)
+    assert.equal(seenBg, true)
+    assert.equal(normalSignalAbortedDuringExec, false)
+
+    // 2) Prematurely destroying the client request aborts the server-side signal.
+    const clientReq = http.request({
+        host: '127.0.0.1',
+        port: status.port,
+        path: '/space',
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+    })
+    clientReq.on('error', () => {})
+    clientReq.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'tabby_space', arguments: { action: 'exec_command', params: { spaceId: 'agent-1', tab: 't1', command: 'hang-until-disconnect' } } },
+    }))
+    await startedPromise
+    clientReq.destroy()
+    await Promise.race([
+        abortedPromise,
+        new Promise(r => setTimeout(r, 800)),
+    ])
+    assert.equal(disconnectObserved, true)
 })

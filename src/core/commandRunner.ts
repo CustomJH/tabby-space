@@ -4,6 +4,7 @@ import {
     ExecCommandResult,
     ExecMode,
     ExecTimeoutAction,
+    MAX_MCP_SAFE_WAIT_MS,
     RunningCommandInfo,
     SpaceError,
 } from '../types'
@@ -35,6 +36,8 @@ export interface ExecCommandOptions {
     rawOutput?: boolean
     mode?: ExecMode
     onTimeout?: ExecTimeoutAction
+    background?: boolean
+    signal?: AbortSignal
 }
 
 export interface WaitForOutputOptions {
@@ -43,6 +46,15 @@ export interface WaitForOutputOptions {
     idleMs?: number
     maxChars?: number
     rawOutput?: boolean
+    signal?: AbortSignal
+}
+
+export function clampExecTimeoutMs (timeoutMs?: number): number {
+    return clamp(timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS, 500, MAX_MCP_SAFE_WAIT_MS)
+}
+
+export function clampWaitTimeoutMs (timeoutMs?: number): number {
+    return clamp(timeoutMs ?? 10_000, 200, MAX_MCP_SAFE_WAIT_MS)
 }
 
 interface ActiveExecEntry {
@@ -174,12 +186,32 @@ export class CommandRunner {
             )
         }
 
+        if (options.signal?.aborted) {
+            throw new SpaceError('INTERNAL_ERROR', 'MCP client disconnected')
+        }
         const mode: ExecMode = options.mode ?? 'sentinel'
         const onTimeout: ExecTimeoutAction = options.onTimeout ?? 'keep'
-        const timeoutMs = clamp(options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS, 500, 600_000)
+        const background = Boolean(options.background)
+        const clampedTimeout = clampExecTimeoutMs(options.timeoutMs)
+        const timeoutMs = background ? Math.min(clampedTimeout, 10_000) : clampedTimeout
         const maxChars = clamp(options.maxChars ?? DEFAULT_MAX_CHARS, 512, 200_000)
         const rawOutput = Boolean(options.rawOutput)
         const startedAt = Date.now()
+
+        if (background && mode === 'raw') {
+            channel.sendInput(`${command}\r`)
+            return {
+                output: '',
+                exitCode: null,
+                timedOut: false,
+                truncated: false,
+                durationMs: Date.now() - startedAt,
+                mode: 'raw',
+                background: true,
+                pid: null,
+                stillRunning: true,
+            }
+        }
 
         this.activeExecByKey.set(key, {
             key,
@@ -202,9 +234,22 @@ export class CommandRunner {
                     rawOutput,
                     onTimeout,
                     startedAt,
+                    options.signal,
                 )
             }
-            return await this.runSentinelMode(channel, key, command, mode, timeoutMs, maxChars, rawOutput, onTimeout, startedAt)
+            return await this.runSentinelMode(
+                channel,
+                key,
+                command,
+                mode,
+                timeoutMs,
+                maxChars,
+                rawOutput,
+                onTimeout,
+                startedAt,
+                background,
+                options.signal,
+            )
         } finally {
             this.activeExecByKey.delete(key)
         }
@@ -217,8 +262,11 @@ export class CommandRunner {
         truncated: boolean
         durationMs: number
     }> {
+        if (options.signal?.aborted) {
+            throw new SpaceError('INTERNAL_ERROR', 'MCP client disconnected')
+        }
         const key = makeExecKey(channel.tabId, normalizePaneIndex(channel.paneIndex))
-        const timeoutMs = clamp(options.timeoutMs ?? 10_000, 200, 300_000)
+        const timeoutMs = clampWaitTimeoutMs(options.timeoutMs)
         const idleMs = clamp(options.idleMs ?? 800, 100, 30_000)
         const maxChars = clamp(options.maxChars ?? DEFAULT_MAX_CHARS, 512, 200_000)
         const rawOutput = Boolean(options.rawOutput)
@@ -233,6 +281,7 @@ export class CommandRunner {
             let settled = false
             let idleTimer: ReturnType<typeof setTimeout> | null = null
 
+            const onSignalAbort = (): void => finish(false, false)
             const finish = (matched: boolean, timedOut: boolean): void => {
                 if (settled) {
                     return
@@ -242,6 +291,7 @@ export class CommandRunner {
                 if (idleTimer) {
                     clearTimeout(idleTimer)
                 }
+                options.signal?.removeEventListener('abort', onSignalAbort)
                 unregisterAbort()
                 unsubscribe()
                 const { text, truncated } = truncateTail(rawOutput ? collected : plainCollected, maxChars)
@@ -259,6 +309,7 @@ export class CommandRunner {
 
             const hardTimer = setTimeout(() => finish(false, true), timeoutMs)
             const unregisterAbort = this.registerAbort(key, () => finish(false, false))
+            options.signal?.addEventListener('abort', onSignalAbort, { once: true })
             const unsubscribe = channel.subscribeOutput((chunk) => {
                 collected = appendBounded(collected, chunk, cap)
                 plainCollected = appendBounded(plainCollected, stripAnsi(chunk), cap)
@@ -283,12 +334,14 @@ export class CommandRunner {
         rawOutput: boolean,
         onTimeout: ExecTimeoutAction,
         startedAt: number,
+        background = false,
+        signal?: AbortSignal,
     ): Promise<ExecCommandResult> {
         const token = randomBytes(4).toString('hex')
         const beginTag = `__TS_B_${token}__`
         const endPrefix = `__TS_E_${token}:`
-        const wrapped = wrapSentinelCommand(mode, command, beginTag, endPrefix)
-        const endRegex = new RegExp(`__TS_E_${token}:(-?\\d+)__`)
+        const wrapped = wrapSentinelCommand(mode, command, beginTag, endPrefix, background)
+        const endRegex = new RegExp(`__TS_E_${token}:(-?\\d+)(?::(\\d+))?__`)
         const cap = Math.max(maxChars * 4, MIN_BUFFER_CAP)
 
         let rawBuffer = ''
@@ -296,20 +349,24 @@ export class CommandRunner {
 
         return new Promise<ExecCommandResult>((resolve) => {
             let settled = false
+            const onSignalAbort = (): void => finishPartial(false)
             const finish = (
                 output: string,
                 exitCode: number | null,
                 timedOut: boolean,
                 abortedOnTimeout: boolean,
+                pid: number | null = null,
             ): void => {
                 if (settled) {
                     return
                 }
                 settled = true
                 clearTimeout(timer)
+                signal?.removeEventListener('abort', onSignalAbort)
                 unregisterAbort()
                 unsubscribe()
                 const { text, truncated } = truncateTail(output, maxChars)
+                const detached = timedOut && !abortedOnTimeout
                 resolve({
                     output: text,
                     exitCode,
@@ -318,6 +375,11 @@ export class CommandRunner {
                     truncated,
                     durationMs: Date.now() - startedAt,
                     mode,
+                    ...(background ? { background: true, pid, stillRunning: true } : {}),
+                    ...(detached ? {
+                        stillRunning: true,
+                        hint: 'Command is still running in this tab (detached before the 60s MCP client timeout). Use background=true for long jobs, poll output with wait_for_output or read_buffer, or stop with command_abort.',
+                    } : {}),
                 })
             }
             const finishPartial = (timedOut: boolean): void => {
@@ -336,6 +398,7 @@ export class CommandRunner {
 
             const timer = setTimeout(() => finishPartial(true), timeoutMs)
             const unregisterAbort = this.registerAbort(key, () => finishPartial(false))
+            signal?.addEventListener('abort', onSignalAbort, { once: true })
             const unsubscribe = channel.subscribeOutput((chunk) => {
                 if (rawOutput) {
                     rawBuffer = appendBounded(rawBuffer, chunk, cap)
@@ -343,7 +406,7 @@ export class CommandRunner {
                 plainBuffer = appendBounded(plainBuffer, stripAnsi(chunk), cap)
                 const matched = matchSentinelOutput(plainBuffer, rawBuffer, beginTag, endRegex, rawOutput)
                 if (matched) {
-                    finish(matched.body, matched.exitCode, false, false)
+                    finish(matched.body, matched.exitCode, false, false, matched.pid)
                 }
             }, () => finishPartial(false))
 
@@ -361,6 +424,7 @@ export class CommandRunner {
         rawOutput: boolean,
         onTimeout: ExecTimeoutAction,
         startedAt: number,
+        signal?: AbortSignal,
     ): Promise<ExecCommandResult> {
         const cap = Math.max(maxChars * 4, MIN_BUFFER_CAP)
         let buffer = ''
@@ -370,6 +434,7 @@ export class CommandRunner {
             let settled = false
             let idleTimer: ReturnType<typeof setTimeout> | null = null
 
+            const onSignalAbort = (): void => finish(false)
             const finish = (timedOut: boolean): void => {
                 if (settled) {
                     return
@@ -379,6 +444,7 @@ export class CommandRunner {
                 if (idleTimer) {
                     clearTimeout(idleTimer)
                 }
+                signal?.removeEventListener('abort', onSignalAbort)
                 unregisterAbort()
                 unsubscribe()
                 let aborted = false
@@ -392,6 +458,7 @@ export class CommandRunner {
                 }
                 const formatted = rawOutput ? buffer : stripAnsi(buffer)
                 const { text, truncated } = truncateTail(formatted, maxChars)
+                const detached = timedOut && !aborted
                 resolve({
                     output: text,
                     exitCode: null,
@@ -400,11 +467,16 @@ export class CommandRunner {
                     truncated,
                     durationMs: Date.now() - startedAt,
                     mode: 'raw',
+                    ...(detached ? {
+                        stillRunning: true,
+                        hint: 'Command is still running in this tab (detached before the 60s MCP client timeout). Use background=true for long jobs, poll output with wait_for_output or read_buffer, or stop with command_abort.',
+                    } : {}),
                 })
             }
 
             const hardTimer = setTimeout(() => finish(true), timeoutMs)
             const unregisterAbort = this.registerAbort(key, () => finish(false))
+            signal?.addEventListener('abort', onSignalAbort, { once: true })
             const unsubscribe = channel.subscribeOutput((chunk) => {
                 buffer = appendBounded(buffer, chunk, cap)
                 if (idleTimer) {
@@ -424,8 +496,13 @@ export function wrapSentinelCommand (
     command: string,
     beginTag: string,
     endPrefix: string,
+    background = false,
 ): string {
     if (mode === 'powershell') {
+        if (background) {
+            const b64 = Buffer.from(command, 'utf8').toString('base64')
+            return `$global:LASTEXITCODE = $null; Write-Output ''; Write-Output '${beginTag}'; $__ts_job = Start-Job -ScriptBlock ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')))); $__ts_ec = if ($?) { 0 } else { 1 }; Write-Output ''; Write-Output ('${endPrefix}' + $__ts_ec + ':' + $__ts_job.Id + '__')\r`
+        }
         const body = /[#\r\n]/.test(command)
             ? `Invoke-Expression ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(command, 'utf8').toString('base64')}')))`
             : command
@@ -434,8 +511,14 @@ export function wrapSentinelCommand (
         return `$global:LASTEXITCODE = $null; Write-Output ''; Write-Output '${beginTag}'; ${body}; $__ts_ec = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } elseif ($?) { 0 } else { 1 }; Write-Output ''; Write-Output ('${endPrefix}' + $__ts_ec + '__')\r`
     }
     if (mode === 'cmd') {
+        if (background) {
+            return `echo.&echo ${beginTag}&start "" /b cmd /c (${command})&call echo ${endPrefix}^%ERRORLEVEL^%__\r`
+        }
         // No space before `&` avoids trailing spaces on beginTag; `^%ERRORLEVEL^%` defers expansion in interactive cmd.exe.
         return `echo.&echo ${beginTag}&(${command})&call echo ${endPrefix}^%ERRORLEVEL^%__\r`
+    }
+    if (background) {
+        return ` printf '\\n%s\\n' '${beginTag}'; {\n${command}\n} </dev/null & __ts_bg=$!; printf '\\n%s0:%s__\\n' '${endPrefix}' "$__ts_bg"\r`
     }
     // Leading space avoids polluting bash/zsh history when HISTCONTROL=ignorespace is set.
     // Wrapping inside { \n<command>\n } handles trailing `# comments` and `&` safely in POSIX shells.
@@ -563,7 +646,7 @@ function matchSentinelOutput (
     beginTag: string,
     endRegex: RegExp,
     rawOutput: boolean,
-): { body: string, exitCode: number | null } | null {
+): { body: string, exitCode: number | null, pid: number | null } | null {
     const hit = findStandaloneMarkerMatch(plainBuffer, beginTag)
     if (!hit) {
         return null
@@ -574,10 +657,15 @@ function matchSentinelOutput (
         return null
     }
     const exitCode = Number.parseInt(endMatch[1], 10)
+    const pid = endMatch[2] ? Number.parseInt(endMatch[2], 10) : null
     const body = rawOutput
         ? extractRawSlice(rawBuffer, beginTag, endMatch[0])
         : afterBegin.slice(0, endMatch.index).replace(/^\n/, '').replace(/\n$/, '')
-    return { body, exitCode: Number.isNaN(exitCode) ? null : exitCode }
+    return {
+        body,
+        exitCode: Number.isNaN(exitCode) ? null : exitCode,
+        pid: pid !== null && Number.isNaN(pid) ? null : pid,
+    }
 }
 
 function clamp (value: number, min: number, max: number): number {
