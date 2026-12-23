@@ -33,6 +33,7 @@ export type SpaceErrorCode =
     | 'SFTP_UNAVAILABLE'
     | 'SFTP_FAILED'
     | 'TRANSFER_NOT_FOUND'
+    | 'STATE_CHANGED'
     | 'INTERNAL_ERROR'
 
 export type ExecMode = 'sentinel' | 'raw' | 'powershell' | 'cmd'
@@ -79,6 +80,7 @@ export interface SpaceRecord {
     color: string
     icon: string
     ownership: SpaceOwnership
+    controlEpoch: number
     handOffReason: string | null
     approvalOverride: ApprovalMode | null
     activity: SpaceActivity

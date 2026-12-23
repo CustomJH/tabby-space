@@ -77,10 +77,11 @@ function createMcpClient (baseUrl, token) {
     return { rpc, callTool, closeSession, getSessionId: () => sessionId }
 }
 
-async function checkHealth (baseUrl) {
+async function checkHealth (baseUrl, token) {
     let res
     try {
-        res = await fetch(`${baseUrl}/health`)
+        const headers = token ? { Authorization: `Bearer ${token}` } : {}
+        res = await fetch(`${baseUrl}/health`, { headers })
     } catch (err) {
         console.error(`[FAIL] ${baseUrl}/health 연결 실패: Tabby가 tabby-space 플러그인과 함께 실행 중인지 확인하세요.`)
         console.error(`       상세: ${err.message}`)
@@ -90,7 +91,8 @@ async function checkHealth (baseUrl) {
     const health = await res.json()
     assert.equal(health.ok, true)
     assert.equal(health.name, 'tabby-space')
-    console.log(`[1/7] /health OK (${health.mcpUrl}, state=${health.state})`)
+    const detail = health.mcpUrl ? `${health.mcpUrl}, state=${health.state}` : `authRequired=${Boolean(health.authRequired)}`
+    console.log(`[1/7] /health OK (${detail})`)
 }
 
 async function exerciseLiveSpace (client, keep) {
@@ -145,14 +147,14 @@ async function exerciseLiveSpace (client, keep) {
 async function main () {
     const opts = parseArgs(process.argv.slice(2))
     const baseUrl = `http://127.0.0.1:${opts.port}`
-    await checkHealth(baseUrl)
+    await checkHealth(baseUrl, opts.token)
 
     const client = createMcpClient(baseUrl, opts.token)
     try {
         const init = await client.rpc('initialize', {
             protocolVersion: '2025-06-18',
             capabilities: {},
-            clientInfo: { name: 'tabby-space-smoke', version: '0.3.5' },
+            clientInfo: { name: 'tabby-space-smoke', version: '0.3.6' },
         })
         assert.equal(init.serverInfo.name, 'tabby-space')
         assert.ok(client.getSessionId(), 'Mcp-Session-Id header missing')

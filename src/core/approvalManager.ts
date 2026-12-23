@@ -142,7 +142,10 @@ export class ApprovalManager {
                 { approvalId, spaceId: entry.info.spaceId, tool: entry.info.tool },
             ))
         } else {
-            entry.resolve(decision)
+            const effectiveDecision: ApprovalDecision = entry.info.mandatory && decision === 'allow_space'
+                ? 'allow'
+                : decision
+            entry.resolve(effectiveDecision)
         }
         return true
     }

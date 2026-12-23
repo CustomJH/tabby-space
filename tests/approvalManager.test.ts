@@ -145,3 +145,21 @@ test('ApprovalManager removes pending card and rejects when AbortSignal fires', 
     )
     assert.equal(mgr.getPending().length, 0)
 })
+
+test('ApprovalManager downgrades allow_space to single-action allow for mandatory approvals', async () => {
+    const mgr = new ApprovalManager()
+    const pMandatory = mgr.requestApproval({
+        effectiveMode: 'approve',
+        timeoutSec: 30,
+        spaceId: 'agent-1',
+        spaceName: 'Ops',
+        tabLabel: 't1',
+        tool: 'sftp_write',
+        summary: 'Write SSH config',
+        detail: '/home/ops/.ssh/config',
+        mandatory: true,
+    })
+    const mandatoryId = mgr.getPending()[0].id
+    assert.equal(mgr.decide(mandatoryId, 'allow_space'), true)
+    assert.equal(await pMandatory, 'allow')
+})

@@ -86,6 +86,7 @@ export class SpaceManager {
                 color: item.color || SPACE_COLOR_PALETTE[0],
                 icon: item.icon || this.deriveIcon(item.name),
                 ownership: 'user',
+                controlEpoch: 1,
                 handOffReason: null,
                 approvalOverride: null,
                 activity: this.idleActivity(),
@@ -167,6 +168,7 @@ export class SpaceManager {
             color,
             icon: options?.icon?.trim() || this.deriveIcon(cleanName),
             ownership: 'user',
+            controlEpoch: 1,
             handOffReason: null,
             approvalOverride: null,
             activity: this.idleActivity(),
@@ -250,6 +252,7 @@ export class SpaceManager {
             color,
             icon: `A${seq}`,
             ownership: 'agent',
+            controlEpoch: 1,
             handOffReason: null,
             approvalOverride: options?.approvalOverride ?? null,
             activity: this.idleActivity(),
@@ -290,7 +293,11 @@ export class SpaceManager {
             ? options.spaceId
             : this.resolveDefaultSpaceForOrigin(options?.origin ?? 'user')
         const origin: TabOrigin = options?.origin ?? (this.spaces.get(targetSpaceId)?.kind === 'agent' ? 'agent' : 'user')
-        const label = options?.label?.trim() || this.nextLabel(targetSpaceId)
+        const rawLabel = options?.label?.trim()
+        if (rawLabel && this.tabs.has(rawLabel) && rawLabel !== tabId) {
+            throw new SpaceError('INVALID_PARAMS', `Tab label '${rawLabel}' conflicts with an existing tabId`, { label: rawLabel })
+        }
+        const label = rawLabel || this.nextLabel(targetSpaceId)
         const record: SpaceTabRecord = {
             tabId,
             spaceId: targetSpaceId,
@@ -334,7 +341,7 @@ export class SpaceManager {
         this.requireSpace(spaceId)
         const ref = tabRef.trim()
         const inSpace = this.getTabsInSpace(spaceId)
-        const match = inSpace.find(t => t.label === ref || t.tabId === ref)
+        const match = inSpace.find(t => t.tabId === ref) ?? inSpace.find(t => t.label === ref)
         if (!match) {
             throw new SpaceError('TAB_NOT_FOUND', `Tab '${tabRef}' not found in space '${spaceId}'`, { spaceId, tabRef })
         }
@@ -347,7 +354,10 @@ export class SpaceManager {
             throw new SpaceError('INVALID_PARAMS', 'Tab label must not be empty')
         }
         const tab = this.resolveTabInSpace(spaceId, tabRef)
-        const conflict = this.getTabsInSpace(spaceId).find(t => t.tabId !== tab.tabId && t.label === clean)
+        if (this.tabs.has(clean) && clean !== tab.tabId) {
+            throw new SpaceError('INVALID_PARAMS', `Tab label '${clean}' conflicts with an existing tabId`, { spaceId, label: clean })
+        }
+        const conflict = this.getTabsInSpace(spaceId).find(t => t.tabId !== tab.tabId && (t.label === clean || t.tabId === clean))
         if (conflict) {
             throw new SpaceError('INVALID_PARAMS', `Tab label '${clean}' is already used in space '${spaceId}'`, { spaceId, label: clean })
         }
@@ -394,7 +404,11 @@ export class SpaceManager {
         }
         if (tab.spaceId === space.id) {
             if (label?.trim()) {
-                tab.label = label.trim()
+                const clean = label.trim()
+                if (this.tabs.has(clean) && clean !== tab.tabId) {
+                    throw new SpaceError('INVALID_PARAMS', `Tab label '${clean}' conflicts with an existing tabId`, { spaceId: space.id, label: clean })
+                }
+                tab.label = clean
                 this.emit()
             }
             return tab
@@ -408,11 +422,15 @@ export class SpaceManager {
                 { tabId, spaceId: prevSpaceId },
             )
         }
+        const cleanLabel = label?.trim()
+        if (cleanLabel && this.tabs.has(cleanLabel) && cleanLabel !== tab.tabId) {
+            throw new SpaceError('INVALID_PARAMS', `Tab label '${cleanLabel}' conflicts with an existing tabId`, { spaceId: space.id, label: cleanLabel })
+        }
         if (!tab.adoptedFromSpaceId) {
             tab.adoptedFromSpaceId = prevSpaceId
         }
         tab.spaceId = space.id
-        tab.label = label?.trim() || this.nextLabel(space.id)
+        tab.label = cleanLabel || this.nextLabel(space.id)
         space.lastActiveTabId = tabId
         if (prevSpace && prevSpace.lastActiveTabId === tabId) {
             const remaining = this.getTabsInSpace(prevSpaceId)
@@ -459,8 +477,9 @@ export class SpaceManager {
     }
 
     handOffToUser (spaceId: string, reason: string): SpaceRecord {
-        const space = this.requireAgentSpace(spaceId)
+        const space = this.assertAgentControl(spaceId)
         space.ownership = 'agentDelegatedToUser'
+        space.controlEpoch += 1
         space.handOffReason = reason.trim() || 'Manual user action required'
         space.activity = this.idleActivity()
         this.emit()
@@ -470,6 +489,7 @@ export class SpaceManager {
     takeControlByUser (spaceId: string): SpaceRecord {
         const space = this.requireAgentSpace(spaceId)
         space.ownership = 'user'
+        space.controlEpoch += 1
         space.handOffReason = null
         space.activity = this.idleActivity()
         this.emit()
@@ -479,6 +499,7 @@ export class SpaceManager {
     returnControlToAgent (spaceId: string): SpaceRecord {
         const space = this.requireAgentSpace(spaceId)
         space.ownership = 'agent'
+        space.controlEpoch += 1
         space.handOffReason = null
         this.emit()
         return space
@@ -487,16 +508,43 @@ export class SpaceManager {
     claimOrTakeOverByAgent (spaceId: string): SpaceRecord {
         const space = this.requireAgentSpace(spaceId)
         space.ownership = 'agent'
+        space.controlEpoch += 1
         space.handOffReason = null
         this.emit()
         return space
     }
 
-    setSpaceApprovalOverride (spaceId: string, mode: ApprovalMode | null): SpaceRecord {
+    setSpaceApprovalOverride (
+        spaceId: string,
+        mode: ApprovalMode | null,
+        globalApprovalMode: ApprovalMode = 'auto',
+    ): SpaceRecord {
         const space = this.requireSpace(spaceId)
+        const prevOverride = space.approvalOverride
+        const prevEffective: ApprovalMode = prevOverride ?? globalApprovalMode
+        const nextEffective: ApprovalMode = mode ?? globalApprovalMode
+        if ((nextEffective === 'approve' && prevEffective !== 'approve') || (mode === null && prevOverride === 'auto')) {
+            space.controlEpoch += 1
+        }
         space.approvalOverride = mode
         this.emit()
         return space
+    }
+
+    notifyGlobalApprovalModeChanged (prevGlobal: ApprovalMode, nextGlobal: ApprovalMode): void {
+        if (prevGlobal === 'approve' || nextGlobal !== 'approve') {
+            return
+        }
+        let changed = false
+        for (const space of this.spaces.values()) {
+            if (space.approvalOverride === null) {
+                space.controlEpoch += 1
+                changed = true
+            }
+        }
+        if (changed) {
+            this.emit()
+        }
     }
 
     setActivity (spaceId: string, activity: Partial<SpaceActivity>): void {
@@ -542,6 +590,7 @@ export class SpaceManager {
         if (!spaceClosed) {
             // Kept tabs remain visible under user ownership until reclaimed or closed manually.
             space.ownership = 'user'
+            space.controlEpoch += 1
             space.handOffReason = null
             space.activity = this.idleActivity()
         } else {

@@ -13,6 +13,7 @@ import {
     openLocalUploadFileNoFollow,
     parseChmodMode,
     readBoundedSftpBytes,
+    resolveCanonicalLocalSftpLockKey,
     SftpClientLike,
     sftpDelete,
     sftpMkdir,
@@ -595,4 +596,113 @@ test('SftpTransferManager soft-detaches sync upload after syncWaitMs while trans
     await new Promise(r => setTimeout(r, 40))
     const done = manager.getTransfer(rec.transferId)
     assert.equal(done?.state, 'completed')
+})
+
+test('resolveCanonicalLocalSftpLockKey collapses symlink directory aliases to one lock key', async (t) => {
+    const realDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tabby-space-lock-real-'))
+    const aliasParent = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tabby-space-lock-alias-'))
+    const aliasDir = path.join(aliasParent, 'dir-link')
+    await fs.promises.symlink(realDir, aliasDir)
+    t.after(async () => {
+        await fs.promises.rm(realDir, { recursive: true, force: true })
+        await fs.promises.rm(aliasParent, { recursive: true, force: true })
+    })
+
+    const keyReal = await resolveCanonicalLocalSftpLockKey(path.join(realDir, 'output.bin'))
+    const keyAlias = await resolveCanonicalLocalSftpLockKey(path.join(aliasDir, 'output.bin'))
+    assert.equal(keyAlias, keyReal)
+})
+
+test('SftpTransferManager invokes onSettled only when async transfer finishes, cancels, or pre-flight fails', async (t) => {
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tabby-space-sftp-settled-'))
+    t.after(async () => {
+        await fs.promises.rm(tmpDir, { recursive: true, force: true })
+    })
+
+    const localSrc = path.join(tmpDir, 'src.bin')
+    await fs.promises.writeFile(localSrc, Buffer.alloc(32, 0x42))
+
+    let markUploadStarted!: () => void
+    const uploadStarted = new Promise<void>((resolve) => {
+        markUploadStarted = resolve
+    })
+    let finishUpload!: () => void
+    const slowSftp = new FakeSftpClient()
+    const origUpload = slowSftp.upload.bind(slowSftp)
+    slowSftp.upload = async (remotePath, transfer) => {
+        markUploadStarted()
+        await new Promise<void>((resolve) => {
+            finishUpload = resolve
+        })
+        await origUpload(remotePath, transfer)
+    }
+
+    const manager = new SftpTransferManager()
+    t.after(() => manager.dispose())
+
+    // 1) Async upload keeps lock callback alive until background upload completes.
+    let uploadSettled = 0
+    const upRec = await manager.startUpload({
+        spaceId: 'agent-1',
+        tabId: 'tab-1',
+        label: 't1',
+        localPath: localSrc,
+        remotePath: '/async.bin',
+        sync: false,
+        onSettled: () => { uploadSettled++ },
+        acquireSftp: async () => slowSftp,
+    })
+    assert.equal(upRec.state, 'running')
+    await uploadStarted
+    assert.equal(uploadSettled, 0)
+    finishUpload()
+    await new Promise(r => setTimeout(r, 40))
+    assert.equal(uploadSettled, 1)
+
+    // 2) Cancelled async download fires onSettled once immediately.
+    const hangSftp = new FakeSftpClient()
+    hangSftp.nodes.set('/hang.bin', { type: 'file', content: Buffer.from('abc'), mode: 0o644 })
+    let markDlStarted!: () => void
+    const dlStarted = new Promise<void>((resolve) => {
+        markDlStarted = resolve
+    })
+    let releaseDl!: () => void
+    hangSftp.download = async () => {
+        markDlStarted()
+        await new Promise<void>((resolve) => {
+            releaseDl = resolve
+        })
+    }
+    let dlSettled = 0
+    const dlRec = await manager.startDownload({
+        spaceId: 'agent-1',
+        tabId: 'tab-1',
+        label: 't1',
+        remotePath: '/hang.bin',
+        localPath: path.join(tmpDir, 'dl.bin'),
+        sync: false,
+        onSettled: () => { dlSettled++ },
+        acquireSftp: async () => hangSftp,
+    })
+    await dlStarted
+    assert.equal(dlSettled, 0)
+    manager.cancelTransfer(dlRec.transferId)
+    assert.equal(dlSettled, 1)
+    releaseDl()
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(dlSettled, 1)
+
+    // 3) Pre-flight failure on startDownload still fires onSettled exactly once.
+    let failSettled = 0
+    await assert.rejects(() => manager.startDownload({
+        spaceId: 'agent-1',
+        tabId: 'tab-1',
+        label: 't1',
+        remotePath: '/does-not-exist.bin',
+        localPath: path.join(tmpDir, 'miss.bin'),
+        sync: false,
+        onSettled: () => { failSettled++ },
+        acquireSftp: async () => slowSftp,
+    }))
+    assert.equal(failSettled, 1)
 })

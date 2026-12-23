@@ -477,16 +477,39 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     const baseUrl = `http://127.0.0.1:${status.port}`
     const authHeaders = { Authorization: 'Bearer secret-test-token' }
 
-    // 1) Health check works without auth and reports Streamable HTTP as recommended transport
+    // 1) Unauthenticated /health hides internal telemetry when Bearer auth is enabled; authenticated /health returns full status.
     const healthRes = await fetch(`${baseUrl}/health`)
     assert.equal(healthRes.status, 200)
-    const health = await healthRes.json() as { ok: boolean, name: string, version: string, transport: string, recommendedEndpoint: string, toolMode: string }
+    const unauthHealth = await healthRes.json() as Record<string, unknown>
+    assert.deepEqual(unauthHealth, { ok: true, name: 'tabby-space', authRequired: true })
+    assert.equal('version' in unauthHealth, false)
+    assert.equal('toolMode' in unauthHealth, false)
+    assert.equal('recommendedEndpoint' in unauthHealth, false)
+    assert.equal('mcpUrl' in unauthHealth, false)
+    assert.equal('sseUrl' in unauthHealth, false)
+    assert.equal('activeSessions' in unauthHealth, false)
+    assert.equal('error' in unauthHealth, false)
+
+    const authHealthRes = await fetch(`${baseUrl}/health`, { headers: authHeaders })
+    assert.equal(authHealthRes.status, 200)
+    const health = await authHealthRes.json() as {
+        ok: boolean
+        name: string
+        authRequired: boolean
+        version: string
+        transport: string
+        recommendedEndpoint: string
+        toolMode: string
+        activeSessions: number
+    }
     assert.equal(health.ok, true)
     assert.equal(health.name, 'tabby-space')
-    assert.equal(health.version, '0.3.5')
+    assert.equal(health.authRequired, true)
+    assert.equal(health.version, '0.3.6')
     assert.equal(health.transport, 'streamable-http')
     assert.equal(health.recommendedEndpoint, `${baseUrl}/space`)
     assert.equal(health.toolMode, 'adapter')
+    assert.equal(typeof health.activeSessions, 'number')
 
     // 1b) Strict Accept: text/event-stream POST /space client receives SSE-framed Streamable HTTP response
     const ssePostRes = await fetch(`${baseUrl}/space`, {
@@ -531,7 +554,7 @@ test('McpHttpServer serves Streamable HTTP lifecycle, auth, Origin guard, and po
     assert.ok(sessionId)
     const initJson = await initRes.json() as { result: { serverInfo: { name: string, version: string } } }
     assert.equal(initJson.result.serverInfo.name, 'tabby-space')
-    assert.equal(initJson.result.serverInfo.version, '0.3.5')
+    assert.equal(initJson.result.serverInfo.version, '0.3.6')
 
     const notifyRes = await rpcPost(`${baseUrl}/space`, {
         jsonrpc: '2.0',
@@ -1133,4 +1156,255 @@ test('McpHttpServer aborts request signal on premature client disconnect and for
         new Promise(r => setTimeout(r, 800)),
     ])
     assert.equal(disconnectObserved, true)
+})
+
+test('McpHttpServer defends against goroutine bursts, JSON-RPC batch amplification, SSE stream exhaustion, and auth floods', async (t) => {
+    const base = createMockBackend()
+    let releaseSlow!: () => void
+    let slowGate = new Promise<void>((resolve) => {
+        releaseSlow = resolve
+    })
+    const backend: McpToolBackend = {
+        ...base,
+        listSpaces: base.listSpaces.bind(base),
+        createOrOpenAgentSpace: base.createOrOpenAgentSpace.bind(base),
+        selectSpace: base.selectSpace.bind(base),
+        handOffSpace: base.handOffSpace.bind(base),
+        takeOverSpace: base.takeOverSpace.bind(base),
+        finishSpace: base.finishSpace.bind(base),
+        listProfiles: base.listProfiles.bind(base),
+        quickConnect: base.quickConnect.bind(base),
+        listTabs: base.listTabs.bind(base),
+        openTab: base.openTab.bind(base),
+        adoptTab: base.adoptTab.bind(base),
+        releaseTab: base.releaseTab.bind(base),
+        closeTab: base.closeTab.bind(base),
+        selectTab: base.selectTab.bind(base),
+        duplicateTab: base.duplicateTab.bind(base),
+        renameTab: base.renameTab.bind(base),
+        splitTab: base.splitTab.bind(base),
+        listPanes: base.listPanes.bind(base),
+        focusPane: base.focusPane.bind(base),
+        sendInput: base.sendInput.bind(base),
+        readBuffer: base.readBuffer.bind(base),
+        waitForOutput: base.waitForOutput.bind(base),
+        getCommandStatus: base.getCommandStatus.bind(base),
+        abortCommand: base.abortCommand.bind(base),
+        reconnectSession: base.reconnectSession.bind(base),
+        submitKeyboardInteractive: base.submitKeyboardInteractive.bind(base),
+        getSessionEnvironment: base.getSessionEnvironment.bind(base),
+        sftpList: base.sftpList.bind(base),
+        sftpStat: base.sftpStat.bind(base),
+        sftpRead: base.sftpRead.bind(base),
+        sftpWrite: base.sftpWrite.bind(base),
+        sftpMkdir: base.sftpMkdir.bind(base),
+        sftpDelete: base.sftpDelete.bind(base),
+        sftpRename: base.sftpRename.bind(base),
+        sftpChmod: base.sftpChmod.bind(base),
+        sftpUpload: base.sftpUpload.bind(base),
+        sftpDownload: base.sftpDownload.bind(base),
+        sftpTransferStatus: base.sftpTransferStatus.bind(base),
+        sftpTransferList: base.sftpTransferList.bind(base),
+        sftpTransferCancel: base.sftpTransferCancel.bind(base),
+        execCommand: async (params) => {
+            if (params.command === 'slow') {
+                await new Promise(r => setTimeout(r, 40))
+            } else if (params.command === 'hold') {
+                await slowGate
+            }
+            return { output: 'ok', exitCode: 0, timedOut: false, truncated: false, durationMs: 1, mode: 'sentinel' }
+        },
+    }
+
+    const protocol = new McpProtocolHandler(backend)
+    const server = new McpHttpServer(protocol, {
+        port: 0,
+        enableLegacySse: true,
+        authToken: 'real-secret',
+        maxConcurrentRequests: 4,
+        maxAuthFailures: 5,
+        authWindowMs: 5_000,
+    })
+    const status = await server.start()
+    t.after(async () => {
+        releaseSlow()
+        await server.stop()
+    })
+    const baseUrl = `http://127.0.0.1:${status.port}`
+    const authHeaders = { Authorization: 'Bearer real-secret' }
+
+    // 1) Oversized JSON-RPC batch (33 > 32) rejected on POST /space and POST /messages.
+    const oversizedBatch = Array.from({ length: 33 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' }))
+    const oversizedRes = await rpcPost(`${baseUrl}/space`, oversizedBatch, authHeaders)
+    assert.equal(oversizedRes.status, 400)
+    assert.equal(((await oversizedRes.json()) as { error: { code: number } }).error.code, -32600)
+
+    const legacyCtrl = new AbortController()
+    t.after(() => legacyCtrl.abort())
+    const legacySseRes = await fetch(`${baseUrl}/sse`, { headers: authHeaders, signal: legacyCtrl.signal })
+    assert.equal(legacySseRes.status, 200)
+    const legacyReader = legacySseRes.body!.getReader()
+    const firstLegacy = new TextDecoder().decode((await legacyReader.read()).value)
+    const msgEndpoint = /data: (\/messages\?sessionId=[^\n]+)/.exec(firstLegacy)?.[1]
+    assert.ok(msgEndpoint)
+    const legacyOversized = await rpcPost(`${baseUrl}${msgEndpoint}`, oversizedBatch, authHeaders)
+    assert.equal(legacyOversized.status, 400)
+    legacyCtrl.abort()
+    await legacyReader.cancel().catch(() => null)
+
+    // 2) Goroutine-style burst flood returns 429 with Retry-After once 4 slots are saturated, then recovers.
+    const slowCall = (id: number) => rpcPost(`${baseUrl}/space`, {
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name: 'exec_command', arguments: { spaceId: 'agent-1', tab: 't1', command: 'slow' } },
+    }, authHeaders)
+    const burst = await Promise.all(Array.from({ length: 10 }, (_, i) => slowCall(i + 1)))
+    const okCount = burst.filter(r => r.status === 200).length
+    const throttled = burst.filter(r => r.status === 429)
+    assert.equal(okCount, 4)
+    assert.equal(throttled.length, 6)
+    assert.ok(throttled[0].headers.get('retry-after'))
+    const throttleJson = await throttled[0].json() as { error: { code: number } }
+    assert.equal(throttleJson.error.code, -32000)
+
+    // Slot accounting recovers cleanly after burst finishes.
+    const recoveryRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 99, method: 'ping' }, authHeaders)
+    assert.equal(recoveryRes.status, 200)
+
+    // 3) Batch slot accounting: batch of 4 occupies all 4 slots so a concurrent POST receives 429.
+    const batchOf4 = Array.from({ length: 4 }, (_, i) => ({
+        jsonrpc: '2.0',
+        id: 200 + i,
+        method: 'tools/call',
+        params: { name: 'exec_command', arguments: { spaceId: 'agent-1', tab: 't1', command: 'hold' } },
+    }))
+    const batchPromise = rpcPost(`${baseUrl}/space`, batchOf4, authHeaders)
+    await new Promise(r => setTimeout(r, 25))
+    const duringBatch = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 205, method: 'ping' }, authHeaders)
+    assert.equal(duringBatch.status, 429)
+    releaseSlow()
+    assert.equal((await batchPromise).status, 200)
+
+    // Batch larger than maxConcurrentRequests (5 > 4) returns 429.
+    const batchOf5 = Array.from({ length: 5 }, (_, i) => ({ jsonrpc: '2.0', id: 300 + i, method: 'ping' }))
+    assert.equal((await rpcPost(`${baseUrl}/space`, batchOf5, authHeaders)).status, 429)
+
+    // 4) Per-session SSE stream cap: 5th concurrent GET /space on same Mcp-Session-Id returns 429.
+    const initRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 400, method: 'initialize' }, authHeaders)
+    const sid = initRes.headers.get('mcp-session-id')!
+    const sseControllers: AbortController[] = []
+    t.after(() => {
+        for (const c of sseControllers) {
+            c.abort()
+        }
+    })
+    for (let i = 0; i < 4; i++) {
+        const ac = new AbortController()
+        sseControllers.push(ac)
+        const sRes = await fetch(`${baseUrl}/space`, {
+            headers: { ...authHeaders, Accept: 'text/event-stream', 'Mcp-Session-Id': sid },
+            signal: ac.signal,
+        })
+        assert.equal(sRes.status, 200)
+    }
+    const fifthStream = await fetch(`${baseUrl}/space`, {
+        headers: { ...authHeaders, Accept: 'text/event-stream', 'Mcp-Session-Id': sid },
+    })
+    assert.equal(fifthStream.status, 429)
+    for (const c of sseControllers) {
+        c.abort()
+    }
+
+    // 5) Auth failure flood returns 429 after 5 bad attempts while valid Bearer token still succeeds with 200.
+    for (let i = 0; i < 5; i++) {
+        const badRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 500 + i, method: 'ping' }, {
+            Authorization: 'Bearer wrong-token',
+        })
+        assert.equal(badRes.status, 401)
+    }
+    const lockedBadRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 506, method: 'ping' }, {
+        Authorization: 'Bearer wrong-token',
+    })
+    assert.equal(lockedBadRes.status, 429)
+    assert.ok(lockedBadRes.headers.get('retry-after'))
+
+    const validDuringFlood = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 507, method: 'ping' }, authHeaders)
+    assert.equal(validDuringFlood.status, 200)
+})
+
+test('McpHttpServer times out slowloris incomplete POST bodies and bounds auth failure timestamps', async (t) => {
+    const net = require('node:net') as typeof import('node:net')
+    const protocol = new McpProtocolHandler(createMockBackend())
+    const server = new McpHttpServer(protocol, {
+        port: 0,
+        enableLegacySse: false,
+        authToken: 'real-secret',
+        maxConcurrentRequests: 2,
+        bodyTimeoutMs: 120,
+        maxAuthFailures: 5,
+        authWindowMs: 5_000,
+    })
+    const status = await server.start()
+    t.after(async () => {
+        await server.stop()
+    })
+    const baseUrl = `http://127.0.0.1:${status.port}`
+    const authHeaders = { Authorization: 'Bearer real-secret' }
+
+    // 1) Two incomplete POST bodies time out with HTTP 408 and release inFlightSlots.
+    const slowSockets = [0, 1].map(() => new Promise<number>((resolve, reject) => {
+        let done = false
+        const socket = net.connect(status.port, '127.0.0.1', () => {
+            socket.write(
+                `POST /space HTTP/1.1\r\n`
+                + `Host: 127.0.0.1:${status.port}\r\n`
+                + `Authorization: Bearer real-secret\r\n`
+                + `Content-Type: application/json\r\n`
+                + `Content-Length: 100\r\n`
+                + `\r\n{`,
+            )
+        })
+        const safety = setTimeout(() => {
+            if (!done) {
+                done = true
+                socket.destroy()
+                resolve(0)
+            }
+        }, 2_000)
+        let buf = ''
+        socket.on('data', chunk => { buf += chunk.toString('utf8') })
+        socket.on('end', () => {
+            clearTimeout(safety)
+            if (!done) {
+                done = true
+                const match = /^HTTP\/1\.\d (\d+)/.exec(buf)
+                resolve(match ? Number(match[1]) : 0)
+            }
+        })
+        socket.on('error', (err) => {
+            clearTimeout(safety)
+            if (!done) {
+                done = true
+                reject(err)
+            }
+        })
+    }))
+
+    const statuses = await Promise.all(slowSockets)
+    assert.deepEqual(statuses, [408, 408])
+
+    // Slots must be fully released immediately after body timeout.
+    const afterTimeout = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 1, method: 'ping' }, authHeaders)
+    assert.equal(afterTimeout.status, 200)
+
+    // 2) Sustained failed-auth flood stays at 429 and never locks out valid Bearer token.
+    for (let i = 0; i < 40; i++) {
+        const badRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 10 + i, method: 'ping' }, {
+            Authorization: 'Bearer invalid-token',
+        })
+        assert.equal(badRes.status, i < 5 ? 401 : 429)
+    }
+    const validRes = await rpcPost(`${baseUrl}/space`, { jsonrpc: '2.0', id: 99, method: 'ping' }, authHeaders)
+    assert.equal(validRes.status, 200)
 })

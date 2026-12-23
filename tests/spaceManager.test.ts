@@ -137,3 +137,92 @@ test('resolvePersistedUserSpaces resets created spaces on exit by default and ke
     assert.equal(persisted.length, 3)
     assert.deepEqual(persisted.map(s => s.name), ['Home', 'Space 2', 'Prod'])
 })
+
+test('SpaceManager blocks handOffToUser takeover bypass and maintains monotonic controlEpoch', () => {
+    const mgr = new SpaceManager()
+    const space = mgr.createAgentSpace('Security Epoch')
+    assert.equal(space.controlEpoch, 1)
+
+    // Delegating while agent owns the space succeeds and increments controlEpoch.
+    mgr.handOffToUser(space.id, '2FA required')
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, 2)
+
+    // Calling handOffToUser again while delegated is blocked.
+    assert.throws(
+        () => mgr.handOffToUser(space.id, 'Overwrite'),
+        (err: unknown) => err instanceof SpaceError && err.code === 'SPACE_DELEGATED_TO_USER',
+    )
+
+    // Reclaiming control increments controlEpoch.
+    mgr.claimOrTakeOverByAgent(space.id)
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, 3)
+
+    // User takeover increments controlEpoch and blocks agent handOffToUser (prevents 2-step approval bypass).
+    mgr.takeControlByUser(space.id)
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, 4)
+    assert.throws(
+        () => mgr.handOffToUser(space.id, 'Bypass mandatory takeover approval'),
+        (err: unknown) => err instanceof SpaceError && err.code === 'SPACE_USER_TAKEN_OVER',
+    )
+    assert.equal(mgr.getSpace(space.id)?.ownership, 'user')
+
+    // Returning control increments controlEpoch.
+    mgr.returnControlToAgent(space.id)
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, 5)
+
+    // Tightening approval policy to 'approve' increments controlEpoch; relaxing to 'auto' preserves it.
+    mgr.setSpaceApprovalOverride(space.id, 'approve')
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, 6)
+    mgr.setSpaceApprovalOverride(space.id, 'approve')
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, 6)
+    mgr.setSpaceApprovalOverride(space.id, 'auto')
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, 6)
+
+    // planFinishAgentSpace keeping tabs transitions ownership to 'user' and increments controlEpoch.
+    mgr.registerTab('tab-kept', { spaceId: space.id, origin: 'agent', label: 't1' })
+    const finishRes = mgr.planFinishAgentSpace(space.id, ['t1'])
+    assert.equal(finishRes.spaceClosed, false)
+    assert.equal(mgr.getSpace(space.id)?.ownership, 'user')
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, 7)
+})
+
+test('SpaceManager prevents label shadowing tabId and bumps controlEpoch on global or null approval tightening', () => {
+    const mgr = new SpaceManager()
+    const space = mgr.createAgentSpace('Shadow Guard')
+    const tabX = mgr.registerTab('tab-X', { spaceId: space.id, origin: 'agent', label: 't1' })
+    const tabY = mgr.registerTab('tab-Y', { spaceId: space.id, origin: 'agent', label: 't2' })
+
+    // Renaming tab-X's label to another tab's immutable tabId must fail.
+    assert.throws(
+        () => mgr.renameTabLabel(space.id, tabX.tabId, tabY.tabId),
+        (err: unknown) => err instanceof SpaceError && err.code === 'INVALID_PARAMS',
+    )
+    assert.equal(mgr.resolveTabInSpace(space.id, tabY.tabId).tabId, tabY.tabId)
+
+    // Registering or adopting with a label matching another tab's tabId must fail.
+    assert.throws(
+        () => mgr.registerTab('tab-Z', { spaceId: space.id, origin: 'agent', label: tabY.tabId }),
+        (err: unknown) => err instanceof SpaceError && err.code === 'INVALID_PARAMS',
+    )
+    const userTab = mgr.registerTab('tab-U', { spaceId: DEFAULT_USER_SPACE_ID, origin: 'user', label: 'u1' })
+    assert.throws(
+        () => mgr.adoptTabIntoAgentSpace(userTab.tabId, space.id, tabY.tabId),
+        (err: unknown) => err instanceof SpaceError && err.code === 'INVALID_PARAMS',
+    )
+
+    // Clearing an 'auto' override back to null bumps controlEpoch (conservative tightening guard).
+    const epochBeforeOverride = space.controlEpoch
+    mgr.setSpaceApprovalOverride(space.id, 'auto', 'auto')
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, epochBeforeOverride)
+    mgr.setSpaceApprovalOverride(space.id, null, 'approve')
+    assert.equal(mgr.getSpace(space.id)?.controlEpoch, epochBeforeOverride + 1)
+
+    // Global tightening 'auto' -> 'approve' bumps controlEpoch only on spaces without an explicit override.
+    const inherited = mgr.createAgentSpace('Inherited')
+    const pinnedAuto = mgr.createAgentSpace('Pinned Auto', { approvalOverride: 'auto' })
+    const inheritedBefore = inherited.controlEpoch
+    const pinnedBefore = pinnedAuto.controlEpoch
+    mgr.notifyGlobalApprovalModeChanged('auto', 'approve')
+    assert.equal(mgr.getSpace(inherited.id)?.controlEpoch, inheritedBefore + 1)
+    assert.equal(mgr.getSpace(pinnedAuto.id)?.controlEpoch, pinnedBefore)
+})

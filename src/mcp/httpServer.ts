@@ -19,6 +19,10 @@ export interface McpHttpServerOptions {
     port: number
     enableLegacySse: boolean
     authToken?: string
+    maxConcurrentRequests?: number
+    bodyTimeoutMs?: number
+    maxAuthFailures?: number
+    authWindowMs?: number
 }
 
 interface SseClient {
@@ -30,6 +34,12 @@ interface SseClient {
 const LOOPBACK_HOST = '127.0.0.1'
 const MAX_BODY_BYTES = 4 * 1024 * 1024
 const MAX_STREAMABLE_SESSIONS = 256
+export const MAX_STREAMS_PER_SESSION = 4
+export const MAX_JSONRPC_BATCH_SIZE = 32
+export const DEFAULT_MAX_CONCURRENT_REQUESTS = 32
+const DEFAULT_BODY_TIMEOUT_MS = 15_000
+const DEFAULT_MAX_AUTH_FAILURES = 20
+const DEFAULT_AUTH_WINDOW_MS = 10_000
 const HEADERS_TIMEOUT_MS = 15_000
 const SSE_KEEPALIVE_MS = 25_000
 
@@ -43,6 +53,8 @@ export class McpHttpServer {
     private legacySseToolModes = new Map<string, McpToolMode>()
     private listeners = new Set<(status: McpServerStatus) => void>()
     private options: McpHttpServerOptions
+    private inFlightSlots = 0
+    private authFailureTimestamps: number[] = []
 
     constructor (
         private readonly protocol: McpProtocolHandler,
@@ -76,11 +88,13 @@ export class McpHttpServer {
 
         const port = validatePort(this.options.port)
         this.options.port = port
+        this.authFailureTimestamps = []
+        this.inFlightSlots = 0
 
         const server = http.createServer((req, res) => {
-            void this.handleHttpRequest(req, res).catch((err) => {
+            void this.handleHttpRequest(req, res).catch(() => {
                 if (!res.headersSent) {
-                    this.writeJson(res, 500, { error: `Internal error: ${(err as Error).message}` })
+                    this.writeJson(res, 500, { error: 'Internal server error' })
                 } else if (!res.writableEnded) {
                     res.end()
                 }
@@ -160,6 +174,8 @@ export class McpHttpServer {
         this.streamableStreams.clear()
         this.sessions.clear()
         this.streamableSessionToolModes.clear()
+        this.authFailureTimestamps = []
+        this.inFlightSlots = 0
 
         const server = this.server
         this.server = null
@@ -215,10 +231,20 @@ export class McpHttpServer {
         }
 
         if (req.method === 'GET' && url.pathname === '/health') {
+            const authRequired = Boolean((this.options.authToken ?? '').trim())
+            if (authRequired && !this.isAuthorized(req)) {
+                this.writeJson(res, 200, {
+                    ok: true,
+                    name: 'tabby-space',
+                    authRequired: true,
+                })
+                return
+            }
             this.writeJson(res, 200, {
                 ok: true,
                 name: 'tabby-space',
-                version: '0.3.5',
+                authRequired,
+                version: '0.3.6',
                 transport: 'streamable-http',
                 recommendedEndpoint: this.status.mcpUrl,
                 toolMode: this.protocol.getToolMode(),
@@ -228,6 +254,13 @@ export class McpHttpServer {
         }
 
         if (!this.isAuthorized(req)) {
+            if (this.recordAndCheckAuthThrottle()) {
+                const retryAfterSec = Math.max(1, Math.ceil(this.getAuthWindowMs() / 1000))
+                res.setHeader('Retry-After', String(retryAfterSec))
+                res.setHeader('Connection', 'close')
+                this.writeJson(res, 429, { error: 'Too many failed authentication attempts; retry later' }, () => req.destroy())
+                return
+            }
             this.writeJson(res, 401, { error: 'Unauthorized: invalid or missing Bearer token' })
             return
         }
@@ -287,55 +320,85 @@ export class McpHttpServer {
             return
         }
 
-        const parsed = await this.readAndParseBody(req, res, true)
-        if (!parsed.ok) {
+        const maxConcurrent = this.getMaxConcurrentRequests()
+        if (this.inFlightSlots >= maxConcurrent) {
+            this.writeTooManyRequests(res, true)
             return
         }
-        const body = parsed.body
-        if (Array.isArray(body) && body.length === 0) {
-            this.writeJson(res, 400, {
-                jsonrpc: '2.0',
-                id: null,
-                error: { code: -32600, message: 'Invalid Request: empty JSON-RPC batch' },
-            })
-            return
-        }
+        let reservedSlots = 1
+        this.inFlightSlots += 1
 
-        const messages = Array.isArray(body) ? body : [body]
-        const sessionId = this.resolveStreamableSession(messages, headerSessionId, toolModeOverride, res)
-        if (sessionId === false) {
-            return
-        }
-
-        const effectiveToolMode = toolModeOverride ?? (sessionId ? this.streamableSessionToolModes.get(sessionId) : undefined)
-        const abortController = new AbortController()
-        let responseStarted = false
-        const onResClose = (): void => {
-            if (!responseStarted && !res.writableFinished) {
-                abortController.abort()
-            }
-        }
-        res.on('close', onResClose)
-        const responses = []
-        const reqCtx = {
-            ...(effectiveToolMode ? { toolMode: effectiveToolMode } : {}),
-            signal: abortController.signal,
-        }
         try {
-            for (const msg of messages) {
-                const response = await this.protocol.handleRequest(msg, reqCtx)
-                if (response !== null) {
-                    responses.push(response)
+            const parsed = await this.readAndParseBody(req, res, true)
+            if (!parsed.ok) {
+                return
+            }
+            const body = parsed.body
+            if (Array.isArray(body) && body.length === 0) {
+                this.writeJson(res, 400, {
+                    jsonrpc: '2.0',
+                    id: null,
+                    error: { code: -32600, message: 'Invalid Request: empty JSON-RPC batch' },
+                })
+                return
+            }
+            if (Array.isArray(body) && body.length > MAX_JSONRPC_BATCH_SIZE) {
+                this.writeJson(res, 400, {
+                    jsonrpc: '2.0',
+                    id: null,
+                    error: { code: -32600, message: `Invalid Request: JSON-RPC batch exceeds limit of ${MAX_JSONRPC_BATCH_SIZE}` },
+                })
+                return
+            }
+
+            const messages = Array.isArray(body) ? body : [body]
+            const extraSlots = messages.length - 1
+            if (extraSlots > 0) {
+                if (this.inFlightSlots + extraSlots > maxConcurrent) {
+                    this.writeTooManyRequests(res, true)
+                    return
+                }
+                this.inFlightSlots += extraSlots
+                reservedSlots += extraSlots
+            }
+
+            const sessionId = this.resolveStreamableSession(messages, headerSessionId, toolModeOverride, res)
+            if (sessionId === false) {
+                return
+            }
+
+            const effectiveToolMode = toolModeOverride ?? (sessionId ? this.streamableSessionToolModes.get(sessionId) : undefined)
+            const abortController = new AbortController()
+            let responseStarted = false
+            const onResClose = (): void => {
+                if (!responseStarted && !res.writableFinished) {
+                    abortController.abort()
                 }
             }
+            res.on('close', onResClose)
+            const responses = []
+            const reqCtx = {
+                ...(effectiveToolMode ? { toolMode: effectiveToolMode } : {}),
+                signal: abortController.signal,
+            }
+            try {
+                for (const msg of messages) {
+                    const response = await this.protocol.handleRequest(msg, reqCtx)
+                    if (response !== null) {
+                        responses.push(response)
+                    }
+                }
+            } finally {
+                responseStarted = true
+                res.removeListener('close', onResClose)
+            }
+            if (res.writableEnded || res.destroyed) {
+                return
+            }
+            this.writeStreamablePostResponse(req, res, body, responses, sessionId)
         } finally {
-            responseStarted = true
-            res.removeListener('close', onResClose)
+            this.inFlightSlots = Math.max(0, this.inFlightSlots - reservedSlots)
         }
-        if (res.writableEnded || res.destroyed) {
-            return
-        }
-        this.writeStreamablePostResponse(req, res, body, responses, sessionId)
     }
 
     private terminateStreamableSession (headerSessionId: string | undefined): void {
@@ -365,7 +428,7 @@ export class McpHttpServer {
         let sessionId = headerSessionId
         if (isInitialize) {
             if (!sessionId || !this.sessions.has(sessionId)) {
-                if (this.sessions.size >= MAX_STREAMABLE_SESSIONS && !this.evictOldestIdleSession()) {
+                if (this.getTotalSessionCount() >= MAX_STREAMABLE_SESSIONS && !this.evictOldestIdleSession()) {
                     this.writeJson(res, 503, {
                         jsonrpc: '2.0',
                         id: null,
@@ -445,7 +508,16 @@ export class McpHttpServer {
             this.writeJson(res, 404, { error: 'Unknown or terminated MCP session' })
             return
         }
-        if (!headerSessionId && this.sessions.size >= MAX_STREAMABLE_SESSIONS && !this.evictOldestIdleSession()) {
+        if (headerSessionId && (this.streamableStreams.get(headerSessionId)?.size ?? 0) >= MAX_STREAMS_PER_SESSION) {
+            res.setHeader('Retry-After', '1')
+            this.writeJson(res, 429, {
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32000, message: `Too many concurrent SSE streams for session (max ${MAX_STREAMS_PER_SESSION})` },
+            })
+            return
+        }
+        if (!headerSessionId && this.getTotalSessionCount() >= MAX_STREAMABLE_SESSIONS && !this.evictOldestIdleSession()) {
             this.writeJson(res, 503, {
                 jsonrpc: '2.0',
                 id: null,
@@ -484,6 +556,10 @@ export class McpHttpServer {
         res: http.ServerResponse,
         toolModeOverride?: McpToolMode,
     ): void {
+        if (this.getTotalSessionCount() >= MAX_STREAMABLE_SESSIONS && !this.evictOldestIdleSession()) {
+            this.writeJson(res, 503, { error: 'Too many active MCP sessions' })
+            return
+        }
         const sid = randomUUID()
         res.writeHead(200, {
             'Content-Type': 'text/event-stream; charset=utf-8',
@@ -518,46 +594,72 @@ export class McpHttpServer {
             return
         }
 
-        const parsed = await this.readAndParseBody(req, res, false)
-        if (!parsed.ok) {
+        const maxConcurrent = this.getMaxConcurrentRequests()
+        if (this.inFlightSlots >= maxConcurrent) {
+            this.writeTooManyRequests(res, false)
             return
         }
-        const body = parsed.body
-        if (Array.isArray(body) && body.length === 0) {
-            this.writeJson(res, 400, { error: 'Invalid Request: empty JSON-RPC batch' })
-            return
-        }
+        let reservedSlots = 1
+        this.inFlightSlots += 1
 
-        const messages = Array.isArray(body) ? body : [body]
-        const toolModeOverride = parseToolModeQuery(url) ?? this.legacySseToolModes.get(sid)
-        const abortController = new AbortController()
-        let responseStarted = false
-        const onResClose = (): void => {
-            if (!responseStarted && !res.writableFinished) {
-                abortController.abort()
-            }
-        }
-        res.on('close', onResClose)
-        const reqCtx = {
-            ...(toolModeOverride ? { toolMode: toolModeOverride } : {}),
-            signal: abortController.signal,
-        }
         try {
-            for (const msg of messages) {
-                const response = await this.protocol.handleRequest(msg, reqCtx)
-                if (response !== null && !client.res.writableEnded) {
-                    client.res.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`)
+            const parsed = await this.readAndParseBody(req, res, false)
+            if (!parsed.ok) {
+                return
+            }
+            const body = parsed.body
+            if (Array.isArray(body) && body.length === 0) {
+                this.writeJson(res, 400, { error: 'Invalid Request: empty JSON-RPC batch' })
+                return
+            }
+            if (Array.isArray(body) && body.length > MAX_JSONRPC_BATCH_SIZE) {
+                this.writeJson(res, 400, { error: `Invalid Request: JSON-RPC batch exceeds limit of ${MAX_JSONRPC_BATCH_SIZE}` })
+                return
+            }
+
+            const messages = Array.isArray(body) ? body : [body]
+            const extraSlots = messages.length - 1
+            if (extraSlots > 0) {
+                if (this.inFlightSlots + extraSlots > maxConcurrent) {
+                    this.writeTooManyRequests(res, false)
+                    return
+                }
+                this.inFlightSlots += extraSlots
+                reservedSlots += extraSlots
+            }
+
+            const toolModeOverride = parseToolModeQuery(url) ?? this.legacySseToolModes.get(sid)
+            const abortController = new AbortController()
+            let responseStarted = false
+            const onResClose = (): void => {
+                if (!responseStarted && !res.writableFinished) {
+                    abortController.abort()
                 }
             }
+            res.on('close', onResClose)
+            const reqCtx = {
+                ...(toolModeOverride ? { toolMode: toolModeOverride } : {}),
+                signal: abortController.signal,
+            }
+            try {
+                for (const msg of messages) {
+                    const response = await this.protocol.handleRequest(msg, reqCtx)
+                    if (response !== null && !client.res.writableEnded) {
+                        client.res.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`)
+                    }
+                }
+            } finally {
+                responseStarted = true
+                res.removeListener('close', onResClose)
+            }
+            if (res.writableEnded || res.destroyed) {
+                return
+            }
+            res.writeHead(202)
+            res.end('Accepted')
         } finally {
-            responseStarted = true
-            res.removeListener('close', onResClose)
+            this.inFlightSlots = Math.max(0, this.inFlightSlots - reservedSlots)
         }
-        if (res.writableEnded || res.destroyed) {
-            return
-        }
-        res.writeHead(202)
-        res.end('Accepted')
     }
 
     private async readAndParseBody (
@@ -566,12 +668,25 @@ export class McpHttpServer {
         jsonRpcFormat: boolean,
     ): Promise<{ ok: true, body: unknown } | { ok: false }> {
         try {
-            const body = await readJsonBody(req)
+            const body = await readJsonBody(req, this.getBodyTimeoutMs())
             return { ok: true, body }
         } catch (err) {
             if (err instanceof PayloadTooLargeError) {
                 res.setHeader('Connection', 'close')
                 this.writeJson(res, 413, { error: err.message }, () => req.destroy())
+                return { ok: false }
+            }
+            if (err instanceof RequestBodyTimeoutError) {
+                res.setHeader('Connection', 'close')
+                if (jsonRpcFormat) {
+                    this.writeJson(res, 408, {
+                        jsonrpc: '2.0',
+                        id: null,
+                        error: { code: -32000, message: err.message },
+                    }, () => req.destroy())
+                } else {
+                    this.writeJson(res, 408, { error: err.message }, () => req.destroy())
+                }
                 return { ok: false }
             }
             if (err instanceof RequestAbortedError) {
@@ -629,6 +744,70 @@ export class McpHttpServer {
         const provided = createHash('sha256').update(header.slice('Bearer '.length).trim(), 'utf8').digest()
         const expected = createHash('sha256').update(token, 'utf8').digest()
         return timingSafeEqual(provided, expected)
+    }
+
+    private getTotalSessionCount (): number {
+        return this.sessions.size + this.legacySseClients.size
+    }
+
+    private getMaxConcurrentRequests (): number {
+        const configured = this.options.maxConcurrentRequests
+        if (typeof configured === 'number' && Number.isInteger(configured) && configured >= 1) {
+            return configured
+        }
+        return DEFAULT_MAX_CONCURRENT_REQUESTS
+    }
+
+    private getBodyTimeoutMs (): number {
+        const configured = this.options.bodyTimeoutMs
+        if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 50) {
+            return Math.floor(configured)
+        }
+        return DEFAULT_BODY_TIMEOUT_MS
+    }
+
+    private getAuthWindowMs (): number {
+        const configured = this.options.authWindowMs
+        if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 100) {
+            return Math.floor(configured)
+        }
+        return DEFAULT_AUTH_WINDOW_MS
+    }
+
+    private getMaxAuthFailures (): number {
+        const configured = this.options.maxAuthFailures
+        if (typeof configured === 'number' && Number.isInteger(configured) && configured >= 1) {
+            return configured
+        }
+        return DEFAULT_MAX_AUTH_FAILURES
+    }
+
+    private recordAndCheckAuthThrottle (): boolean {
+        const now = Date.now()
+        const cutoff = now - this.getAuthWindowMs()
+        while (this.authFailureTimestamps.length > 0 && this.authFailureTimestamps[0] <= cutoff) {
+            this.authFailureTimestamps.shift()
+        }
+        const maxFailures = this.getMaxAuthFailures()
+        if (this.authFailureTimestamps.length <= maxFailures) {
+            this.authFailureTimestamps.push(now)
+        } else {
+            this.authFailureTimestamps[this.authFailureTimestamps.length - 1] = now
+        }
+        return this.authFailureTimestamps.length > maxFailures
+    }
+
+    private writeTooManyRequests (res: http.ServerResponse, jsonRpcFormat: boolean): void {
+        res.setHeader('Retry-After', '1')
+        if (jsonRpcFormat) {
+            this.writeJson(res, 429, {
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32000, message: 'Too many concurrent MCP requests; retry shortly' },
+            })
+        } else {
+            this.writeJson(res, 429, { error: 'Too many concurrent MCP requests; retry shortly' })
+        }
     }
 
     private evictOldestIdleSession (): boolean {
@@ -785,23 +964,31 @@ function readHeader (req: http.IncomingMessage, name: string): string | undefine
 
 class PayloadTooLargeError extends Error {}
 class RequestAbortedError extends Error {}
+class RequestBodyTimeoutError extends Error {}
 
-function readJsonBody (req: http.IncomingMessage): Promise<unknown> {
+function readJsonBody (req: http.IncomingMessage, timeoutMs: number): Promise<unknown> {
     return new Promise((resolve, reject) => {
         const chunks: Buffer[] = []
         let total = 0
         let settled = false
         let overflowed = false
 
+        const bodyTimer = setTimeout(() => {
+            req.pause()
+            finishReject(new RequestBodyTimeoutError(`Request body timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+
         const finishResolve = (val: unknown): void => {
             if (!settled) {
                 settled = true
+                clearTimeout(bodyTimer)
                 resolve(val)
             }
         }
         const finishReject = (err: Error): void => {
             if (!settled) {
                 settled = true
+                clearTimeout(bodyTimer)
                 reject(err)
             }
         }

@@ -58,6 +58,7 @@ export interface StartUploadOptions {
     syncWaitMs?: number
     maxBytes?: number
     signal?: AbortSignal
+    onSettled?: () => void
     acquireSftp: (forceFresh: boolean) => Promise<SftpClientLike>
 }
 
@@ -71,6 +72,7 @@ export interface StartDownloadOptions {
     syncWaitMs?: number
     maxBytes?: number
     signal?: AbortSignal
+    onSettled?: () => void
     acquireSftp: (forceFresh: boolean) => Promise<SftpClientLike>
 }
 
@@ -316,6 +318,16 @@ async function resolveRealAncestorAsync (targetPath: string): Promise<string> {
             cursor = parent
         }
     }
+}
+
+/** Resolves a canonical physical lock key across symlinked directories and case-insensitive OSes. */
+export async function resolveCanonicalLocalSftpLockKey (localPath: string): Promise<string> {
+    const trimmed = localPath.trim()
+    const real = await resolveRealAncestorAsync(path.resolve(trimmed))
+    const slashed = real.replace(/\\/g, '/')
+    return process.platform === 'darwin' || process.platform === 'win32'
+        ? slashed.toLowerCase()
+        : slashed
 }
 
 export async function validateLocalSftpPath (
@@ -673,6 +685,7 @@ interface InternalTransfer {
     record: SftpTransferRecord
     cancelled: boolean
     abortHook: (() => void) | null
+    releaseHook: (() => void) | null
 }
 
 export class SftpTransferManager {
@@ -712,6 +725,9 @@ export class SftpTransferManager {
             } catch {
                 // Ignore handle cleanup errors after cancellation.
             }
+            const release = entry.releaseHook
+            entry.releaseHook = null
+            release?.()
         }
         return { ...entry.record }
     }
@@ -741,64 +757,108 @@ export class SftpTransferManager {
     }
 
     async startUpload (options: StartUploadOptions): Promise<SftpTransferRecord> {
-        const maxBytes = clampTransferBytes(options.maxBytes)
-        const remotePath = validateRemoteSftpPath(options.remotePath, { allowRoot: false, allowCurrentDir: false, label: 'remotePath' })
-        const { resolvedPath, stat: localStat } = await statLocalUploadFile(options.localPath, maxBytes)
-        const internal = this.createEntry({
-            spaceId: options.spaceId,
-            tabId: options.tabId,
-            label: options.label,
-            direction: 'upload',
-            localPath: resolvedPath,
-            remotePath,
-            totalBytes: localStat.size,
-        })
-
-        const work = this.executeUpload(internal, options.acquireSftp, maxBytes)
-        if (options.sync) {
-            return this.awaitTransferOrDetach(internal, work, 'SFTP upload failed', options.syncWaitMs, options.signal)
+        let settled = false
+        const releaseOnce = (): void => {
+            if (settled) {
+                return
+            }
+            settled = true
+            options.onSettled?.()
         }
-        void work.catch(() => {})
-        return { ...internal.record }
+        let internal: InternalTransfer | null = null
+        try {
+            const maxBytes = clampTransferBytes(options.maxBytes)
+            const remotePath = validateRemoteSftpPath(options.remotePath, { allowRoot: false, allowCurrentDir: false, label: 'remotePath' })
+            const { resolvedPath, stat: localStat } = await statLocalUploadFile(options.localPath, maxBytes)
+            internal = this.createEntry({
+                spaceId: options.spaceId,
+                tabId: options.tabId,
+                label: options.label,
+                direction: 'upload',
+                localPath: resolvedPath,
+                remotePath,
+                totalBytes: localStat.size,
+                releaseHook: releaseOnce,
+            })
+
+            const entry = internal
+            const work = this.executeUpload(entry, options.acquireSftp, maxBytes)
+            void work.finally(() => {
+                entry.releaseHook = null
+                releaseOnce()
+            })
+            if (options.sync) {
+                return await this.awaitTransferOrDetach(entry, work, 'SFTP upload failed', options.syncWaitMs, options.signal)
+            }
+            void work.catch(() => {})
+            return { ...entry.record }
+        } catch (err) {
+            if (!internal) {
+                releaseOnce()
+            }
+            throw err
+        }
     }
 
     async startDownload (options: StartDownloadOptions): Promise<SftpTransferRecord> {
-        const maxBytes = clampTransferBytes(options.maxBytes)
-        const remotePath = validateRemoteSftpPath(options.remotePath, { allowRoot: false, allowCurrentDir: false, label: 'remotePath' })
-        const localPath = await validateLocalSftpPath(options.localPath, 'download')
-        const remoteStat = await withSftpAutoRecovery(options.acquireSftp, sftp => sftp.stat(remotePath))
-        if (remoteStat.isDirectory) {
-            throw new SpaceError('INVALID_PARAMS', `Remote path '${remotePath}' is a directory; sftp_download expects a file`)
+        let settled = false
+        const releaseOnce = (): void => {
+            if (settled) {
+                return
+            }
+            settled = true
+            options.onSettled?.()
         }
-        if (remoteStat.size > maxBytes) {
-            throw new SpaceError(
-                'INVALID_PARAMS',
-                `Remote file size (${remoteStat.size} bytes) exceeds transfer limit (${maxBytes} bytes)`,
-            )
-        }
-        const parentDir = path.dirname(localPath)
-        await fs.promises.mkdir(parentDir, { recursive: true })
-        const realParent = await resolveRealAncestorAsync(parentDir)
-        if (isBlockedTabbyLocalPath(realParent)) {
-            throw new SpaceError('PERMISSION_DENIED', 'Access to Tabby configuration and plugin directories via SFTP is blocked')
-        }
+        let internal: InternalTransfer | null = null
+        try {
+            const maxBytes = clampTransferBytes(options.maxBytes)
+            const remotePath = validateRemoteSftpPath(options.remotePath, { allowRoot: false, allowCurrentDir: false, label: 'remotePath' })
+            const localPath = await validateLocalSftpPath(options.localPath, 'download')
+            const remoteStat = await withSftpAutoRecovery(options.acquireSftp, sftp => sftp.stat(remotePath))
+            if (remoteStat.isDirectory) {
+                throw new SpaceError('INVALID_PARAMS', `Remote path '${remotePath}' is a directory; sftp_download expects a file`)
+            }
+            if (remoteStat.size > maxBytes) {
+                throw new SpaceError(
+                    'INVALID_PARAMS',
+                    `Remote file size (${remoteStat.size} bytes) exceeds transfer limit (${maxBytes} bytes)`,
+                )
+            }
+            const parentDir = path.dirname(localPath)
+            await fs.promises.mkdir(parentDir, { recursive: true })
+            const realParent = await resolveRealAncestorAsync(parentDir)
+            if (isBlockedTabbyLocalPath(realParent)) {
+                throw new SpaceError('PERMISSION_DENIED', 'Access to Tabby configuration and plugin directories via SFTP is blocked')
+            }
 
-        const internal = this.createEntry({
-            spaceId: options.spaceId,
-            tabId: options.tabId,
-            label: options.label,
-            direction: 'download',
-            localPath,
-            remotePath,
-            totalBytes: Number.isFinite(remoteStat.size) ? remoteStat.size : null,
-        })
+            internal = this.createEntry({
+                spaceId: options.spaceId,
+                tabId: options.tabId,
+                label: options.label,
+                direction: 'download',
+                localPath,
+                remotePath,
+                totalBytes: Number.isFinite(remoteStat.size) ? remoteStat.size : null,
+                releaseHook: releaseOnce,
+            })
 
-        const work = this.executeDownload(internal, options.acquireSftp, maxBytes)
-        if (options.sync) {
-            return this.awaitTransferOrDetach(internal, work, 'SFTP download failed', options.syncWaitMs, options.signal)
+            const entry = internal
+            const work = this.executeDownload(entry, options.acquireSftp, maxBytes)
+            void work.finally(() => {
+                entry.releaseHook = null
+                releaseOnce()
+            })
+            if (options.sync) {
+                return await this.awaitTransferOrDetach(entry, work, 'SFTP download failed', options.syncWaitMs, options.signal)
+            }
+            void work.catch(() => {})
+            return { ...entry.record }
+        } catch (err) {
+            if (!internal) {
+                releaseOnce()
+            }
+            throw err
         }
-        void work.catch(() => {})
-        return { ...internal.record }
     }
 
     private async awaitTransferOrDetach (
@@ -1001,6 +1061,7 @@ export class SftpTransferManager {
         localPath: string
         remotePath: string
         totalBytes: number | null
+        releaseHook?: (() => void) | null
     }): InternalTransfer {
         this.pruneHistory()
         const transferId = `xfer-${randomBytes(6).toString('hex')}`
@@ -1023,6 +1084,7 @@ export class SftpTransferManager {
             },
             cancelled: false,
             abortHook: null,
+            releaseHook: params.releaseHook ?? null,
         }
         this.transfers.set(transferId, internal)
         return internal
